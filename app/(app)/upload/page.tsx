@@ -1,0 +1,372 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { PageHeader } from "@/components/app-shell";
+import { VideoTrimmer } from "@/components/video-trimmer";
+import { Button, ButtonLink, Card, Meter, Notice, Pill, SectionTitle } from "@/components/ui";
+import {
+  IconAlert,
+  IconCheck,
+  IconClock,
+  IconInfo,
+  IconSpinner,
+  IconTrash,
+  IconUpload,
+  IconVideo,
+} from "@/components/icons";
+import { extractFrames } from "@/lib/frames";
+import { useStore } from "@/lib/storage";
+import { formatBytes, formatDuration, relativeDay } from "@/lib/format";
+import { STROKE_TYPES, type Analysis, type StrokeType } from "@/lib/types";
+
+const MAX_BYTES = 500 * 1024 * 1024;
+const FRAME_COUNT = 12;
+
+type Step = "idle" | "configure" | "working" | "error";
+
+export default function UploadPage() {
+  const router = useRouter();
+  const { store, addAnalysis, removeAnalysis } = useStore();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const [dragging, setDragging] = useState(false);
+  const [step, setStep] = useState<Step>("idle");
+  const [file, setFile] = useState<File | null>(null);
+  const [strokeType, setStrokeType] = useState<StrokeType>("forehand");
+  const [progress, setProgress] = useState(0);
+  const [stage, setStage] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const analyses = store.analyses;
+
+  function choose(picked: File) {
+    setNotice(null);
+    setMessage(null);
+
+    if (!picked.type.startsWith("video/") && !/\.(mp4|mov|m4v|webm|avi)$/i.test(picked.name)) {
+      setStep("error");
+      setMessage("That is not a video file. Choose an MP4, MOV, WebM or AVI clip.");
+      return;
+    }
+    if (picked.size > MAX_BYTES) {
+      setStep("error");
+      setMessage(
+        `That file is ${formatBytes(picked.size)}. Keep it under ${formatBytes(MAX_BYTES)} — a few seconds of swing is all that's needed.`,
+      );
+      return;
+    }
+    setFile(picked);
+    setStep("configure");
+  }
+
+  async function analyse(startSec: number, endSec: number) {
+    if (!file) return;
+    setStep("working");
+    setProgress(0);
+    setStage("Reading the file…");
+
+    const result = await extractFrames(file, {
+      count: FRAME_COUNT,
+      startSec,
+      endSec,
+      onProgress: (r) => setProgress(r * 0.55),
+      onStage: setStage,
+    });
+
+    if (result.error || result.frames.length === 0) {
+      setStep("error");
+      setMessage(result.error ?? "No frames could be read from that clip.");
+      return;
+    }
+
+    setStage("Analysing your technique…");
+    setProgress(0.62);
+
+    try {
+      const response = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: file.name,
+          fileSizeBytes: file.size,
+          durationSec: result.durationSec,
+          clipStartSec: startSec,
+          clipEndSec: endSec,
+          thumbnail: result.thumbnail,
+          frames: result.frames,
+          strokeType,
+          level: store.profile?.level ?? "Intermediate",
+        }),
+      });
+      setProgress(0.9);
+      if (!response.ok) throw new Error(`Analysis failed (${response.status})`);
+
+      const payload = (await response.json()) as {
+        analysis: Omit<Analysis, "id" | "createdAt">;
+        notice?: string;
+      };
+
+      const analysis: Analysis = {
+        ...payload.analysis,
+        id:
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `a_${Date.now()}`,
+        createdAt: new Date().toISOString(),
+      };
+
+      addAnalysis(analysis);
+      setProgress(1);
+      if (payload.notice) setNotice(payload.notice);
+      router.push(`/analysis?id=${analysis.id}`);
+    } catch (error) {
+      setStep("error");
+      setMessage(
+        error instanceof Error
+          ? `${error.message}. Check your connection and try again.`
+          : "Something went wrong analysing that clip.",
+      );
+    }
+  }
+
+  function reset() {
+    setFile(null);
+    setStep("idle");
+    setMessage(null);
+    setProgress(0);
+  }
+
+  /* ------------------------------------------------------------------ views */
+
+  const strokePicker = (
+    <div>
+      <p className="mb-2 text-sm font-medium text-text">Which stroke does this clip show?</p>
+      <p className="mb-3 text-xs text-faint">
+        Naming it means the analysis focuses on that stroke instead of guessing across all of them.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {STROKE_TYPES.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => setStrokeType(s.id)}
+            aria-pressed={strokeType === s.id}
+            className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors focus-ring ${
+              strokeType === s.id
+                ? "border-lime bg-lime text-ink"
+                : "border-line bg-panel-2 text-muted hover:border-lime hover:text-lime"
+            }`}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
+      {STROKE_TYPES.find((s) => s.id === strokeType)?.pros.length ? (
+        <p className="mt-3 text-xs text-faint">
+          Compared against{" "}
+          <span className="text-muted">
+            {STROKE_TYPES.find((s) => s.id === strokeType)!.pros.join(", ")}
+          </span>
+          .
+        </p>
+      ) : null}
+    </div>
+  );
+
+  return (
+    <div className="mx-auto max-w-5xl px-5 pt-7 sm:px-8">
+      <PageHeader
+        title="Footage Upload Center"
+        subtitle="Pick a clip, trim it to the swing, and get a technique breakdown."
+      />
+
+      {/* ------------------------------------------------------- step 1 */}
+      {step === "idle" || step === "error" ? (
+        <>
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              const dropped = e.dataTransfer.files?.[0];
+              if (dropped) choose(dropped);
+            }}
+            className={`group rounded-2xl border-2 border-dashed transition-all duration-200 ${
+              dragging
+                ? "scale-[1.01] border-lime bg-lime/10"
+                : "border-line bg-panel hover:border-lime hover:bg-lime/[0.04]"
+            }`}
+          >
+            <input
+              ref={inputRef}
+              type="file"
+              accept="video/*,.mov,.mp4,.m4v,.webm"
+              className="sr-only"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                if (picked) choose(picked);
+                e.target.value = "";
+              }}
+            />
+            <div className="flex flex-col items-center px-6 py-14 text-center sm:py-20">
+              <span className="mb-5 grid h-16 w-16 place-items-center rounded-full bg-lime/10 text-lime transition-all duration-200 group-hover:scale-110 group-hover:bg-lime group-hover:text-ink">
+                <IconUpload className="h-7 w-7" />
+              </span>
+              <h2 className="text-lg font-semibold text-text sm:text-xl">
+                Drag &amp; drop your tennis footage
+              </h2>
+              <p className="mt-1.5 text-sm text-muted">or browse from this device</p>
+              <Button type="button" size="lg" className="mt-6" onClick={() => inputRef.current?.click()}>
+                <IconUpload className="h-4 w-4" />
+                Choose a video
+              </Button>
+              <p className="mt-6 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-faint">
+                <span>MP4, MOV, WebM, AVI</span>
+                <span aria-hidden="true">·</span>
+                <span>Up to {formatBytes(MAX_BYTES)}</span>
+                <span aria-hidden="true">·</span>
+                <span>You&rsquo;ll trim it in the next step</span>
+              </p>
+            </div>
+          </div>
+
+          {step === "error" && message && (
+            <div className="mt-4">
+              <Notice tone="warn" icon={<IconAlert className="h-4 w-4" />}>
+                {message}
+              </Notice>
+            </div>
+          )}
+        </>
+      ) : null}
+
+      {/* ------------------------------------------------------- step 2 */}
+      {step === "configure" && file && (
+        <div className="space-y-5">
+          <Card>
+            <SectionTitle title="Trim to the swing" hint={file.name} />
+            <VideoTrimmer file={file} onConfirm={(s, e) => void analyse(s, e)} onCancel={reset} />
+          </Card>
+          <Card>{strokePicker}</Card>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------- step 3 */}
+      {step === "working" && (
+        <Card>
+          <div className="flex flex-col items-center px-4 py-14 text-center">
+            <span className="mb-5 grid h-16 w-16 place-items-center rounded-full bg-lime/10 text-lime">
+              <IconSpinner className="h-7 w-7" />
+            </span>
+            <h2 className="text-lg font-semibold text-text">{stage}</h2>
+            <p className="mt-1.5 max-w-md text-sm text-muted">
+              Frames are pulled from the clip on this device — the video itself is never uploaded.
+              Analysis usually takes 15–40 seconds.
+            </p>
+            <div className="mt-6 w-full max-w-sm">
+              <Meter value={progress * 100} />
+              <p className="mt-2 truncate text-xs text-faint">{file?.name}</p>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {notice && (
+        <div className="mt-4">
+          <Notice icon={<IconInfo className="h-4 w-4" />}>{notice}</Notice>
+        </div>
+      )}
+
+      {/* ---------------------------------------------------------- tips */}
+      {step !== "working" && (
+        <Card className="mt-6">
+          <SectionTitle
+            title="Getting a clip CompX can actually read"
+            hint="A minute of setup is the difference between a vague report and a useful one."
+          />
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {[
+              "Film from the side, not head-on down the court.",
+              "Get your whole body in frame, head to feet.",
+              "Daylight or a well-lit indoor court. Dusk loses the racquet.",
+              "One or two clean swings beats a full rally.",
+            ].map((tip) => (
+              <li key={tip} className="flex items-start gap-3 text-sm text-muted">
+                <IconCheck className="mt-0.5 h-4 w-4 shrink-0 text-mint" />
+                {tip}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      {/* -------------------------------------------------------- history */}
+      {step !== "working" && (
+        <div className="mt-10">
+          <SectionTitle
+            title="Your video queue"
+            hint={
+              analyses.length
+                ? `${analyses.length} clip${analyses.length === 1 ? "" : "s"} analysed in this browser`
+                : "Analysed clips appear here"
+            }
+          />
+          {analyses.length === 0 ? (
+            <Card className="border-dashed">
+              <div className="flex flex-col items-center py-8 text-center">
+                <IconVideo className="mb-3 h-7 w-7 text-faint" />
+                <p className="text-sm text-muted">Nothing analysed yet.</p>
+              </div>
+            </Card>
+          ) : (
+            <ul className="space-y-2.5">
+              {analyses.map((analysis) => (
+                <Card as="li" key={analysis.id} className="flex flex-wrap items-center gap-4 py-3.5">
+                  <span className="grid h-11 w-16 shrink-0 place-items-center overflow-hidden rounded-lg bg-panel-2">
+                    {analysis.thumbnail ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={analysis.thumbnail} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      <IconVideo className="h-5 w-5 text-faint" />
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium text-text">{analysis.fileName}</p>
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-faint">
+                      <span>{relativeDay(analysis.createdAt)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <IconClock className="h-3 w-3" />
+                        {formatDuration(analysis.durationSec)}
+                      </span>
+                    </p>
+                  </div>
+                  <Pill tone={analysis.overall >= 74 ? "mint" : "muted"}>{analysis.overall}/100</Pill>
+                  <div className="flex items-center gap-1.5">
+                    <ButtonLink href={`/analysis?id=${analysis.id}`} variant="secondary" size="sm">
+                      Details
+                    </ButtonLink>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Delete analysis of ${analysis.fileName}`}
+                      onClick={() => removeAnalysis(analysis.id)}
+                    >
+                      <IconTrash className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </Card>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
