@@ -1,9 +1,68 @@
 import { NextResponse } from "next/server";
 import { GeminiError, geminiKey, geminiStream } from "@/lib/gemini";
+import { rateLimit, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
+import { LEVELS } from "@/lib/types";
 import type { Analysis, ChatMessage } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+/** Coach messages allowed per visitor per window. */
+const CHAT_LIMIT = 30;
+const CHAT_WINDOW_MS = 10 * 60_000;
+
+const MAX_MESSAGE_CHARS = 2000;
+const MAX_FIELD_CHARS = 600;
+
+const text = (v: unknown, max = MAX_FIELD_CHARS) => (typeof v === "string" ? v.slice(0, max) : "");
+const score = (v: unknown) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
+};
+
+/**
+ * The client sends its latest report so replies are grounded in it. Rebuild it
+ * from scratch with only the fields the prompt uses, each length-capped, so a
+ * crafted request cannot stuff the system prompt.
+ */
+function sanitizeAnalysis(raw: unknown): Analysis | null {
+  if (!raw || typeof raw !== "object") return null;
+  const a = raw as Record<string, unknown>;
+  const list = (v: unknown, max: number) => (Array.isArray(v) ? v.slice(0, max) : []);
+  const createdAt = new Date(text(a.createdAt, 40));
+
+  return {
+    id: text(a.id, 60),
+    fileName: text(a.fileName, 120) || "clip",
+    fileSizeBytes: 0,
+    durationSec: 0,
+    createdAt: Number.isNaN(createdAt.getTime()) ? new Date().toISOString() : createdAt.toISOString(),
+    thumbnail: null,
+    overall: score(a.overall),
+    strokes: list(a.strokes, 4).map((s) => {
+      const r = (s ?? {}) as Record<string, unknown>;
+      return {
+        key: "forehand",
+        label: text(r.label, 40) || "Stroke",
+        score: score(r.score),
+        band: "developing",
+        note: text(r.note),
+      };
+    }),
+    summary: text(a.summary, 1200),
+    strengths: [],
+    improvements: list(a.improvements, 4).map((i) => text(i)).filter(Boolean),
+    drills: list(a.drills, 4).map((d) => {
+      const r = (d ?? {}) as Record<string, unknown>;
+      return {
+        name: text(r.name, 80) || "Drill",
+        duration: text(r.duration, 30) || "10 min",
+        focus: text(r.focus, 200) || "technique",
+      };
+    }),
+    source: a.source === "ai" ? "ai" : "demo",
+  };
+}
 
 function analysisContext(analysis: Analysis | null): string {
   if (!analysis) {
@@ -79,7 +138,7 @@ function textStream(text: string): ReadableStream<Uint8Array> {
 }
 
 export async function POST(request: Request) {
-  let body: { messages?: ChatMessage[]; analysis?: Analysis | null; level?: string };
+  let body: { messages?: ChatMessage[]; analysis?: unknown; level?: string };
   try {
     body = await request.json();
   } catch {
@@ -91,7 +150,8 @@ export async function POST(request: Request) {
       (m): m is ChatMessage =>
         !!m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string",
     )
-    .slice(-16);
+    .slice(-16)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, MAX_MESSAGE_CHARS) }));
 
   if (messages.length === 0) {
     return NextResponse.json({ error: "No messages provided." }, { status: 400 });
@@ -100,8 +160,9 @@ export async function POST(request: Request) {
   // Gemini requires the conversation to open on a user turn.
   while (messages.length && messages[0].role === "assistant") messages.shift();
 
-  const analysis = body.analysis ?? null;
-  const level = typeof body.level === "string" && body.level ? body.level : "Intermediate";
+  const analysis = sanitizeAnalysis(body.analysis);
+  // Only accept a known level: this string goes straight into the prompt.
+  const level = LEVELS.find((l) => l === body.level) ?? "Intermediate";
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
 
   const headers = {
@@ -112,6 +173,14 @@ export async function POST(request: Request) {
 
   if (!geminiKey() || messages.length === 0) {
     return new Response(textStream(demoReply(analysis, lastUser)), { headers });
+  }
+
+  const limited = rateLimit("chat", request, CHAT_LIMIT, CHAT_WINDOW_MS);
+  if (!limited.ok) {
+    return tooManyRequests(
+      `Coach CompX needs a breather — you've sent ${CHAT_LIMIT} messages in 10 minutes. Try again in ${waitPhrase(limited.retryAfterSec)}.`,
+      limited.retryAfterSec,
+    );
   }
 
   try {

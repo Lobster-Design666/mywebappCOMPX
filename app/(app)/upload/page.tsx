@@ -20,6 +20,9 @@ import { useStore } from "@/lib/storage";
 import { formatBytes, formatDuration, relativeDay } from "@/lib/format";
 import { STROKE_TYPES, type Analysis, type StrokeType } from "@/lib/types";
 
+/** Thrown when the server says this visitor has hit a usage limit. */
+class RateLimitError extends Error {}
+
 const MAX_BYTES = 500 * 1024 * 1024;
 const FRAME_COUNT = 12;
 
@@ -101,7 +104,11 @@ export default function UploadPage() {
         }),
       });
       setProgress(0.9);
-      if (!response.ok) throw new Error(`Analysis failed (${response.status})`);
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+        if (response.status === 429 && detail?.error) throw new RateLimitError(detail.error);
+        throw new Error(detail?.error ?? `Analysis failed (${response.status})`);
+      }
 
       const payload = (await response.json()) as {
         analysis: Omit<Analysis, "id" | "createdAt">;
@@ -124,7 +131,9 @@ export default function UploadPage() {
     } catch (error) {
       setStep("error");
       setMessage(
-        error instanceof Error
+        error instanceof RateLimitError
+          ? error.message
+          : error instanceof Error
           ? `${error.message}. Check your connection and try again.`
           : "Something went wrong analysing that clip.",
       );

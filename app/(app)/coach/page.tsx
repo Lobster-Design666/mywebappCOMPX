@@ -16,6 +16,9 @@ import {
 import { useStore } from "@/lib/storage";
 import type { ChatMessage } from "@/lib/types";
 
+/** Thrown when the server says this visitor has hit a usage limit. */
+class RateLimitError extends Error {}
+
 const STARTERS = [
   "What should I work on first?",
   "How do I stop my backhand floating long?",
@@ -103,6 +106,10 @@ function CoachView() {
           }),
         });
 
+        if (response.status === 429) {
+          const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+          throw new RateLimitError(detail?.error ?? "Too many messages. Try again shortly.");
+        }
         if (!response.ok || !response.body) throw new Error(`Coach unavailable (${response.status})`);
 
         const reader = response.body.getReader();
@@ -120,7 +127,9 @@ function CoachView() {
         setChat([...next, { role: "assistant", content: accumulated }]);
       } catch (err) {
         setError(
-          err instanceof Error
+          err instanceof RateLimitError
+            ? err.message
+            : err instanceof Error
             ? `${err.message}. Try again in a moment.`
             : "Could not reach the coach.",
         );

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { bandFor, buildDemoAnalysis } from "@/lib/demo-engine";
 import { GeminiError, geminiJson, geminiKey, type Part } from "@/lib/gemini";
-import { PHASES, STROKE_TYPES } from "@/lib/types";
+import { rateLimit, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
+import { LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
 import type {
   Analysis,
   PhaseNote,
@@ -15,6 +16,15 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const STROKE_KEYS: StrokeKey[] = ["forehand", "backhand", "serve", "footwork"];
+
+/** Analyses allowed per visitor per window. Each one is a vision call on the Gemini quota. */
+const ANALYZE_LIMIT = 8;
+const ANALYZE_WINDOW_MS = 60 * 60_000;
+
+/** A 1024px JPEG frame is a few hundred KB of base64; anything far bigger is not ours. */
+const MAX_FRAME_CHARS = 1_500_000;
+const MAX_THUMB_CHARS = 300_000;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 /**
  * Gemini's structured-output dialect: uppercase type names, no
@@ -193,14 +203,25 @@ export async function POST(request: Request) {
   const fileName = typeof body.fileName === "string" ? body.fileName.slice(0, 200) : "clip.mp4";
   const fileSizeBytes = Number(body.fileSizeBytes) || 0;
   const durationSec = Number(body.durationSec) || 0;
-  const thumbnail = typeof body.thumbnail === "string" ? body.thumbnail : null;
-  const level = typeof body.level === "string" && body.level ? body.level : "Intermediate";
+  const thumbnail =
+    typeof body.thumbnail === "string" &&
+    body.thumbnail.startsWith("data:image/") &&
+    body.thumbnail.length <= MAX_THUMB_CHARS
+      ? body.thumbnail
+      : null;
+  // Only accept a known level: this string goes straight into the prompt.
+  const level = LEVELS.find((l) => l === body.level) ?? "Intermediate";
   const strokeType: StrokeType =
     STROKE_TYPES.find((s) => s.id === body.strokeType)?.id ?? "forehand";
   const clipStartSec = Number(body.clipStartSec) || 0;
   const clipEndSec = Number(body.clipEndSec) || durationSec;
   const frames = Array.isArray(body.frames)
-    ? body.frames.filter((f): f is string => typeof f === "string").slice(0, 8)
+    ? body.frames
+        .filter(
+          (f): f is string =>
+            typeof f === "string" && f.length > 0 && f.length <= MAX_FRAME_CHARS && BASE64.test(f),
+        )
+        .slice(0, 8)
     : [];
 
   const demo = () =>
@@ -220,6 +241,14 @@ export async function POST(request: Request) {
       notice:
         "Running in demo mode — no GOOGLE_GENERATIVE_AI_API_KEY is configured, so this report is simulated rather than read from your footage.",
     });
+  }
+
+  const limited = rateLimit("analyze", request, ANALYZE_LIMIT, ANALYZE_WINDOW_MS);
+  if (!limited.ok) {
+    return tooManyRequests(
+      `You've hit the limit of ${ANALYZE_LIMIT} analyses per hour. Try again in ${waitPhrase(limited.retryAfterSec)}.`,
+      limited.retryAfterSec,
+    );
   }
 
   if (frames.length === 0) {
