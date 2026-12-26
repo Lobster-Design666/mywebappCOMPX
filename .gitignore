@@ -40,3 +40,7 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 !.env.local.example
+
+# course materials kept alongside the app, not part of the website
+*.pptx
+*.pdf
