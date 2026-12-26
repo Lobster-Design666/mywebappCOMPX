@@ -18,10 +18,29 @@ import {
 import { extractFrames } from "@/lib/frames";
 import { useStore } from "@/lib/storage";
 import { formatBytes, formatDuration, relativeDay } from "@/lib/format";
-import { STROKE_TYPES, type Analysis, type StrokeType } from "@/lib/types";
+import { STROKE_TYPES, type Analysis, type PhaseNote, type StrokeType } from "@/lib/types";
 
 /** Thrown when the server says this visitor has hit a usage limit. */
 class RateLimitError extends Error {}
+
+/**
+ * Pin a small still to each phase so the report shows what the notes are based
+ * on. Uses the frame the model chose; demo reports (no choice) get frames
+ * spread evenly across the clip. Only these few previews are stored.
+ */
+function attachPhaseFrames(
+  phases: PhaseNote[] | undefined,
+  previews: string[],
+  times: number[],
+): PhaseNote[] | undefined {
+  if (!phases?.length || !previews.length) return phases;
+  return phases.map((phase, i) => {
+    const fallback = Math.round((i * (previews.length - 1)) / Math.max(phases.length - 1, 1));
+    const index = phase.frameIndex ? phase.frameIndex - 1 : fallback;
+    const frame = previews[index];
+    return frame ? { ...phase, frame, frameTimeSec: times[index] } : phase;
+  });
+}
 
 const MAX_BYTES = 500 * 1024 * 1024;
 const FRAME_COUNT = 12;
@@ -99,6 +118,7 @@ export default function UploadPage() {
           clipEndSec: endSec,
           thumbnail: result.thumbnail,
           frames: result.frames,
+          times: result.times,
           strokeType,
           level: store.profile?.level ?? "Intermediate",
         }),
@@ -117,6 +137,7 @@ export default function UploadPage() {
 
       const analysis: Analysis = {
         ...payload.analysis,
+        phases: attachPhaseFrames(payload.analysis.phases, result.previews, result.times),
         id:
           typeof crypto !== "undefined" && "randomUUID" in crypto
             ? crypto.randomUUID()

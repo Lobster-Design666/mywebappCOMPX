@@ -36,11 +36,15 @@ function persist(next: StoreShape) {
     try {
       window.localStorage.setItem(KEY, JSON.stringify(next));
     } catch {
-      // Quota exceeded — drop stored thumbnails (the only large payload) and retry once.
+      // Quota exceeded — drop stored thumbnails and phase stills (the only large payloads) and retry once.
       try {
         const slim: StoreShape = {
           ...next,
-          analyses: next.analyses.map((a) => ({ ...a, thumbnail: null })),
+          analyses: next.analyses.map((a) => ({
+            ...a,
+            thumbnail: null,
+            phases: a.phases?.map((phase) => ({ ...phase, frame: undefined })),
+          })),
         };
         window.localStorage.setItem(KEY, JSON.stringify(slim));
         memory = slim;

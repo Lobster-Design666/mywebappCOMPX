@@ -1,7 +1,12 @@
 "use client";
 
 export interface FrameResult {
+  /** Base64 JPEGs (no data: prefix) sent to the model. */
   frames: string[];
+  /** Where in the clip each frame was taken, in seconds. Parallel to `frames`. */
+  times: number[];
+  /** Small data-URL versions of each frame, kept with the report. Parallel to `frames`. */
+  previews: string[];
   thumbnail: string | null;
   durationSec: number;
   width: number;
@@ -20,8 +25,10 @@ export interface ExtractOptions {
   onStage?: (stage: string) => void;
 }
 
-const MAX_EDGE = 1024;
+/** 12 frames at this size stay well under Vercel's 4.5 MB request limit. */
+const MAX_EDGE = 960;
 const THUMB_EDGE = 320;
+const PREVIEW_EDGE = 240;
 const SEEK_TIMEOUT_MS = 4000;
 const META_TIMEOUT_MS = 20000;
 
@@ -91,6 +98,17 @@ function drawTo(video: HTMLVideoElement, maxEdge: number, quality: number): stri
 }
 
 const asBase64 = (dataUrl: string | null) => (dataUrl ? (dataUrl.split(",")[1] ?? null) : null);
+
+interface Shot {
+  full: string | null;
+  preview: string | null;
+  time: number;
+}
+
+function shoot(video: HTMLVideoElement, time: number): Shot {
+  const full = drawTo(video, MAX_EDGE, 0.72);
+  return { full, preview: full ? drawTo(video, PREVIEW_EDGE, 0.6) : null, time };
+}
 
 /* ------------------------------------------------------------------ loading */
 
@@ -200,11 +218,11 @@ async function seekStrategy(
   video: HTMLVideoElement,
   targets: number[],
   onProgress?: (r: number) => void,
-): Promise<(string | null)[]> {
-  const shots: (string | null)[] = [];
+): Promise<Shot[]> {
+  const shots: Shot[] = [];
   for (let i = 0; i < targets.length; i++) {
     await seekTo(video, targets[i]); // throws on stall -> caller falls back
-    shots.push(drawTo(video, MAX_EDGE, 0.72));
+    shots.push(shoot(video, video.currentTime || targets[i]));
     onProgress?.((i + 1) / targets.length);
   }
   return shots;
@@ -221,9 +239,9 @@ function playbackStrategy(
   video: HTMLVideoElement,
   targets: number[],
   onProgress?: (r: number) => void,
-): Promise<(string | null)[]> {
+): Promise<Shot[]> {
   return new Promise((resolve, reject) => {
-    const shots: (string | null)[] = [];
+    const shots: Shot[] = [];
     let next = 0;
     let done = false;
 
@@ -243,13 +261,13 @@ function playbackStrategy(
 
     // Generous ceiling: segment length at 1x plus decode overhead.
     const guard = setTimeout(
-      () => finish(shots.filter(Boolean).length > 0),
+      () => finish(shots.some((x) => x.full)),
       Math.min(90_000, (end - start) * 1000 + 25_000),
     );
 
     const capture = (mediaTime: number) => {
       while (next < targets.length && mediaTime + 0.06 >= targets[next]) {
-        shots.push(drawTo(video, MAX_EDGE, 0.72));
+        shots.push(shoot(video, mediaTime));
         next++;
         onProgress?.(next / targets.length);
       }
@@ -258,7 +276,7 @@ function playbackStrategy(
 
     const onEnded = () => {
       capture(video.currentTime);
-      finish(shots.filter(Boolean).length > 0);
+      finish(shots.some((x) => x.full));
     };
     // Fallback ticker for browsers without rVFC.
     const onTimeUpdate = () => {
@@ -281,7 +299,7 @@ function playbackStrategy(
       if (hasRVFC(video)) pump();
       video
         .play()
-        .catch(() => finish(shots.filter(Boolean).length > 0));
+        .catch(() => finish(shots.some((x) => x.full)));
     };
 
     // Nudge to the segment start; if that seek stalls, just play from wherever.
@@ -307,7 +325,7 @@ export async function extractFrames(
   video.setAttribute("muted", "");
   video.src = url;
 
-  const empty: FrameResult = { frames: [], thumbnail: null, durationSec: 0, width: 0, height: 0 };
+  const empty: FrameResult = { frames: [], times: [], previews: [], thumbnail: null, durationSec: 0, width: 0, height: 0 };
 
   try {
     onStage?.("Reading the file…");
@@ -335,13 +353,13 @@ export async function extractFrames(
       count === 1 ? (first + last) / 2 : first + ((last - first) * i) / (count - 1),
     );
 
-    let shots: (string | null)[] = [];
+    let shots: Shot[] = [];
     let strategy: "seek" | "playback" = "seek";
 
     try {
       onStage?.("Sampling frames…");
       shots = await seekStrategy(video, targets, onProgress);
-      if (shots.filter(Boolean).length < Math.min(3, count)) {
+      if (shots.filter((x) => x.full).length < Math.min(3, count)) {
         throw new Error("seek-produced-too-few");
       }
     } catch {
@@ -361,9 +379,12 @@ export async function extractFrames(
       }
     }
 
-    const frames = shots.filter((s): s is string => Boolean(s)).map(asBase64).filter(
-      (s): s is string => Boolean(s),
-    );
+    const usable = shots
+      .map((shot) => ({ ...shot, data: asBase64(shot.full) }))
+      .filter((shot): shot is Shot & { data: string } => Boolean(shot.data));
+    const frames = usable.map((shot) => shot.data);
+    const times = usable.map((shot) => Math.round(shot.time * 100) / 100);
+    const previews = usable.map((shot) => shot.preview ?? "");
 
     if (frames.length < 3) {
       return {
@@ -380,6 +401,8 @@ export async function extractFrames(
 
     return {
       frames,
+      times,
+      previews,
       thumbnail,
       durationSec: duration,
       width: video.videoWidth,

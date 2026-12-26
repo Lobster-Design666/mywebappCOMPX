@@ -229,23 +229,42 @@ function AnalysisView() {
                       style={{ backgroundColor: tone.dot }}
                       aria-hidden="true"
                     />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-semibold text-text">{phase.label}</h3>
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold tracking-[0.08em] uppercase ${tone.chip}`}
-                      >
-                        {tone.label}
-                      </span>
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                      {phase.frame && (
+                        <figure className="relative w-full shrink-0 overflow-hidden rounded-lg border border-line bg-black sm:order-last sm:w-44">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={phase.frame}
+                            alt={`${phase.label} frame from your clip`}
+                            className="aspect-video w-full object-contain"
+                          />
+                          {typeof phase.frameTimeSec === "number" && (
+                            <figcaption className="absolute right-1.5 bottom-1.5 rounded bg-ink/85 px-1.5 py-0.5 text-[10px] font-semibold text-lime tabular-nums">
+                              {phase.frameTimeSec.toFixed(1)}s
+                            </figcaption>
+                          )}
+                        </figure>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-semibold text-text">{phase.label}</h3>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-bold tracking-[0.08em] uppercase ${tone.chip}`}
+                          >
+                            {tone.label}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
+                          {phase.observation}
+                        </p>
+                        {phase.fix?.trim() && (
+                          <p className="mt-2 flex items-start gap-2 rounded-lg border border-line bg-panel-2 px-3 py-2 text-[13px] leading-relaxed text-text">
+                            <IconTarget className="mt-0.5 h-3.5 w-3.5 shrink-0 text-lime" />
+                            {phase.fix}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
-                      {phase.observation}
-                    </p>
-                    {phase.fix?.trim() && (
-                      <p className="mt-2 flex items-start gap-2 rounded-lg border border-line bg-panel-2 px-3 py-2 text-[13px] leading-relaxed text-text">
-                        <IconTarget className="mt-0.5 h-3.5 w-3.5 shrink-0 text-lime" />
-                        {phase.fix}
-                      </p>
-                    )}
                   </li>
                 );
               })}

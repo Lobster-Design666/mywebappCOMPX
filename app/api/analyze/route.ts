@@ -23,6 +23,8 @@ const ANALYZE_WINDOW_MS = 60 * 60_000;
 
 /** A 1024px JPEG frame is a few hundred KB of base64; anything far bigger is not ours. */
 const MAX_FRAME_CHARS = 1_500_000;
+/** Must match FRAME_COUNT on the upload page. */
+const FRAME_LIMIT = 12;
 const MAX_THUMB_CHARS = 300_000;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
@@ -87,9 +89,14 @@ const SCHEMA = {
               "The single most useful adjustment for this phase, or an empty string if nothing needs changing.",
           },
           rating: { type: "STRING", enum: ["strong", "solid", "work-on"] },
+          frameIndex: {
+            type: "INTEGER",
+            description:
+              "The frame number (as labelled, starting at 1) that best shows this phase. Shown to the player next to your note, so pick the frame your observation is based on.",
+          },
         },
-        required: ["key", "label", "observation", "fix", "rating"],
-        propertyOrdering: ["key", "label", "observation", "fix", "rating"],
+        required: ["key", "label", "observation", "fix", "rating", "frameIndex"],
+        propertyOrdering: ["key", "label", "observation", "frameIndex", "fix", "rating"],
       },
     },
     proComparisons: {
@@ -142,7 +149,17 @@ const SCHEMA = {
   ],
 };
 
-function systemPrompt(level: string, strokeType: StrokeType) {
+function spacingNote(gapSec: number | null): string {
+  if (gapSec === null) {
+    return "The frames are sampled in order through the clip. Treat them as separate moments, not a continuous swing.";
+  }
+  const gap = gapSec < 1 ? `${Math.round(gapSec * 1000)} ms` : `${gapSec.toFixed(1)} s`;
+  return gapSec <= 0.5
+    ? `The frames are about ${gap} apart, close enough to follow a single swing through its phases. Use the sequence to locate each phase.`
+    : `The frames are about ${gap} apart, so a fast swing may fall between two of them. Treat them as separate moments and do not assume what happened between frames.`;
+}
+
+function systemPrompt(level: string, strokeType: StrokeType, gapSec: number | null) {
   const meta = STROKE_TYPES.find((s) => s.id === strokeType) ?? STROKE_TYPES[0];
   const pros = meta.pros.length
     ? [
@@ -158,10 +175,10 @@ function systemPrompt(level: string, strokeType: StrokeType) {
     `The player describes their level as: ${level}. Calibrate scores against that level, not against tour professionals.`,
     "",
     "Break the swing into four phases — preparation, backswing, contact, follow-through — and for each say what the frames show and the single most useful adjustment. If a phase looks good, say so and leave its fix as an empty string.",
-    "The frames are ordered in time, so use their sequence to judge phases: early frames are preparation, the middle is contact.",
+    "The frames are labelled in time order with their position in the clip. For each phase, give the number of the frame that best shows it in frameIndex.",
     ...pros,
     "",
-    "Judge only what the frames actually show. They are sampled seconds apart, so treat them as separate moments rather than one continuous swing.",
+    `Judge only what the frames actually show. ${spacingNote(gapSec)}`,
     "If a stroke never appears in the footage, score it 0 and say in its note that the clip does not show it. Do not invent an assessment.",
     "If the frames are too dark, too distant, or do not show tennis at all, say so plainly in the summary and score conservatively.",
     "",
@@ -187,6 +204,7 @@ export async function POST(request: Request) {
     fileSizeBytes?: number;
     durationSec?: number;
     frames?: string[];
+    times?: number[];
     thumbnail?: string | null;
     level?: string;
     strokeType?: StrokeType;
@@ -221,8 +239,17 @@ export async function POST(request: Request) {
           (f): f is string =>
             typeof f === "string" && f.length > 0 && f.length <= MAX_FRAME_CHARS && BASE64.test(f),
         )
-        .slice(0, 8)
+        .slice(0, FRAME_LIMIT)
     : [];
+  // Timestamps are only trusted if there's exactly one per frame and they're in order.
+  const rawTimes = Array.isArray(body.times) ? body.times.map(Number).slice(0, FRAME_LIMIT) : [];
+  const times =
+    rawTimes.length === frames.length &&
+    rawTimes.every((t, i) => Number.isFinite(t) && t >= 0 && (i === 0 || t >= rawTimes[i - 1]))
+      ? rawTimes
+      : null;
+  const gapSec =
+    times && times.length > 1 ? (times[times.length - 1] - times[0]) / (times.length - 1) : null;
 
   const demo = () =>
     buildDemoAnalysis({
@@ -261,9 +288,7 @@ export async function POST(request: Request) {
   try {
     const parts: Part[] = [];
     frames.forEach((data, index) => {
-      const at = durationSec
-        ? ` (about ${Math.round((durationSec * index) / Math.max(frames.length - 1, 1))}s in)`
-        : "";
+      const at = times ? ` (at ${times[index].toFixed(2)}s)` : "";
       parts.push({ text: `Frame ${index + 1} of ${frames.length}${at}:` });
       parts.push({ inlineData: { mimeType: "image/jpeg", data } });
     });
@@ -272,7 +297,7 @@ export async function POST(request: Request) {
     });
 
     const raw = await geminiJson({
-      system: systemPrompt(level, strokeType),
+      system: systemPrompt(level, strokeType, gapSec),
       parts,
       schema: SCHEMA,
       maxOutputTokens: 8192,
@@ -308,6 +333,7 @@ export async function POST(request: Request) {
           typeof p === "object" && p !== null && (p as Record<string, unknown>).key === key,
       );
       const rating = match?.rating;
+      const index = Math.round(Number(match?.frameIndex));
       return {
         key,
         label: typeof match?.label === "string" && match.label.trim() ? match.label : label,
@@ -315,6 +341,7 @@ export async function POST(request: Request) {
           typeof match?.observation === "string" ? match.observation : "Not clear from these frames.",
         fix: typeof match?.fix === "string" ? match.fix : "",
         rating: rating === "strong" || rating === "work-on" ? rating : "solid",
+        ...(index >= 1 && index <= frames.length ? { frameIndex: index } : {}),
       };
     });
 

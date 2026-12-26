@@ -24,15 +24,19 @@ analysis.
 ## How the analysis works
 
 1. **Frames are extracted in the browser** (`lib/frames.ts`). A `<video>` element
-   is seeked to eight evenly-spaced timestamps and each frame is drawn to a canvas
-   and exported as a JPEG capped at 1024px on the long edge.
+   is seeked to twelve evenly-spaced timestamps inside the segment the player
+   trimmed to, and each frame is drawn to a canvas and exported as a JPEG capped
+   at 960px on the long edge. Trimming to one swing (about 5 seconds) puts the
+   frames roughly 0.4 s apart, close enough to follow the swing's phases.
 2. **Only those frames are uploaded.** The video file itself never leaves the
    device — this keeps request sizes small and means large clips are not a
    problem.
-3. **`POST /api/analyze`** sends the frames to Gemini with a `responseSchema`,
-   so the reply is guaranteed-shape JSON rather than prose that needs parsing.
-   Scores are clamped and every field is validated server-side before it reaches
-   the client.
+3. **`POST /api/analyze`** sends the frames, each labelled with its timestamp, to
+   Gemini with a `responseSchema`, so the reply is guaranteed-shape JSON rather
+   than prose that needs parsing. Scores are clamped and every field is
+   validated server-side before it reaches the client. For each swing phase the
+   model names the frame its note is based on, and the report shows a small
+   still of that frame beside the note.
 4. **`POST /api/chat`** streams a reply from the same model, with the most recent
    report injected into the system prompt so answers are grounded in the player's
    actual results.

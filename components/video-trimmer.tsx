@@ -5,7 +5,8 @@ import { Button, Notice, Pill } from "./ui";
 import { IconAlert, IconCheck, IconClose, IconInfo, IconPlay, IconTarget } from "./icons";
 import { formatDuration } from "@/lib/format";
 
-const IDEAL_MAX = 10;
+/** Twelve frames across this span land roughly 0.4 s apart: close enough to follow one swing. */
+const IDEAL_MAX = 5;
 const MIN_SPAN = 0.6;
 const STRIP_COUNT = 12;
 
@@ -41,7 +42,16 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [strip, setStrip] = useState<string[]>([]);
 
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  // Revoke one tick after unmount rather than immediately. React's dev-mode
+  // double mount (mount → cleanup → mount) cancels the pending revoke, so the
+  // <video> is never left pointing at a dead URL; a real unmount still frees it.
+  const revokeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    clearTimeout(revokeTimer.current);
+    return () => {
+      revokeTimer.current = setTimeout(() => URL.revokeObjectURL(url), 0);
+    };
+  }, [url]);
 
   /* ------------------------------------------------------- seek coalescing */
 
@@ -553,8 +563,9 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
 
       {tooLong ? (
         <Notice icon={<IconInfo className="h-4 w-4" />}>
-          {formatDuration(span)} is a long selection — frames get spread thin across it. One or two
-          swings, around {IDEAL_MAX} seconds, gives the sharpest read.
+          {formatDuration(span)} is a long selection, so the 12 frames get spread thin and can miss
+          the moment of contact. Trim to a single swing (about {IDEAL_MAX} seconds or less) for the
+          sharpest read.
         </Notice>
       ) : (
         <Notice icon={<IconTarget className="h-4 w-4" />}>

@@ -46,6 +46,12 @@ export interface PhaseNote {
   observation: string;
   fix: string;
   rating: "strong" | "solid" | "work-on";
+  /** 1-based index of the analysed frame that best shows this phase. */
+  frameIndex?: number;
+  /** Small data-URL still of that frame, attached by the client. */
+  frame?: string;
+  /** Where in the clip that frame was taken, in seconds. */
+  frameTimeSec?: number;
 }
 
 export const PHASES: { key: PhaseKey; label: string }[] = [
