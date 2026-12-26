@@ -121,3 +121,10 @@ npm run build    # production build
 npm run start    # serve the production build
 npm run lint     # eslint
 ```
+
+## Deploying
+
+The Vercel project is connected to this GitHub repo: every push to `main`
+deploys to production at https://compx-xi.vercel.app, and pushes to other
+branches get a preview URL. The Gemini key lives in the Vercel project's
+environment variables (`GOOGLE_GENERATIVE_AI_API_KEY`), never in the repo.
