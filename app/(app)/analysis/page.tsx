@@ -21,6 +21,7 @@ import {
   IconChat,
   IconCheck,
   IconClock,
+  IconCompare,
   IconTarget,
   IconUpload,
   IconVideo,
@@ -81,6 +82,14 @@ function AnalysisView() {
       <PageHeader
         title="Rally Technique Analysis"
         subtitle={`Reviewing ${analysis.fileName} · ${relativeDay(analysis.createdAt)}`}
+        action={
+          store.analyses.length > 1 ? (
+            <ButtonLink href={`/compare?after=${analysis.id}`} variant="secondary" size="md">
+              <IconCompare className="h-4 w-4" />
+              Compare with earlier
+            </ButtonLink>
+          ) : undefined
+        }
       />
 
       {analysis.source === "demo" && (

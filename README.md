@@ -76,12 +76,13 @@ persistence — replace its internals and the pages are unchanged.
 ```
 app/
   page.tsx              landing page
-  (app)/                signed-in shell — sidebar + six screens
+  (app)/                signed-in shell — sidebar + seven screens
     dashboard/          scores, recent reports, profile
     upload/             drag & drop, frame extraction, progress
     analysis/           per-stroke scorecard, strengths, fixes, drills
     coach/              streaming chat grounded in the latest report
     performance/        trend chart, stroke averages, drill history, export
+    compare/            two reports side by side: score deltas, phase stills
     streaks/            streak tiles, activity heatmap, trends, badges
   api/analyze/          frames -> Gemini -> structured report
   api/chat/             streaming coach replies
@@ -94,6 +95,7 @@ lib/
   frames.ts             browser-side video frame extraction
   storage.ts            localStorage store + streak computation
   derive.ts             week buckets, heatmap cells, summary export
+  compare.ts            report diffing and default before/after pairing
   demo-engine.ts        deterministic fallback analysis
   viz.ts                validated chart palettes
 ```

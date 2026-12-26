@@ -8,6 +8,7 @@ import {
   IconArrowRight,
   IconChat,
   IconClose,
+  IconCompare,
   IconGrid,
   IconMenu,
   IconPlus,
@@ -26,6 +27,7 @@ const NAV = [
   { href: "/analysis", label: "Video Analysis", Icon: IconVideo },
   { href: "/coach", label: "AI Coach Chat", Icon: IconChat },
   { href: "/performance", label: "Performance", Icon: IconTrend },
+  { href: "/compare", label: "Compare Reports", Icon: IconCompare },
   { href: "/streaks", label: "Streaks & Progress", Icon: IconSpark },
 ] as const;
 

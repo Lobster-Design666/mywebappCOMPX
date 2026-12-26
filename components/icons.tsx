@@ -59,6 +59,14 @@ export const IconTrend = (p: IconProps) => (
   </Base>
 );
 
+export const IconCompare = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="3" y="4" width="7" height="16" rx="1.5" />
+    <rect x="14" y="4" width="7" height="16" rx="1.5" />
+    <path d="M5.5 15v-3M8 15V9M16.5 15v-5M19 15V7" />
+  </Base>
+);
+
 export const IconSpark = (p: IconProps) => (
   <Base {...p}>
     <path d="M12 3.5 13.9 9l5.6 1.9-5.6 1.9L12 18.5 10.1 12.8 4.5 10.9 10.1 9z" />
