@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/app-shell";
+import { BackupCard } from "@/components/backup-card";
 import { ProfileCard } from "@/components/profile-card";
 import {
   ButtonLink,
@@ -256,6 +257,7 @@ export default function DashboardPage() {
           </Card>
 
           <ProfileCard />
+          <BackupCard />
         </div>
       </div>
     </div>

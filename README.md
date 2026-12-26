@@ -61,6 +61,13 @@ render and the first client render both see an empty store and hydration never
 mismatches. If the quota is exceeded, stored thumbnails are dropped and the write
 is retried.
 
+Because nothing leaves the browser, the dashboard has a **Backup & restore**
+card: it downloads everything as a JSON file and restores it on any device,
+either merging with what's there (duplicates dropped by report id) or replacing
+it. Imported files are validated field by field (`parseBackup` in
+`lib/storage.ts`), so a damaged or hand-edited backup skips bad reports rather
+than breaking the app.
+
 To swap in a real database later, `useStore()` is the only surface that touches
 persistence — replace its internals and the pages are unchanged.
 

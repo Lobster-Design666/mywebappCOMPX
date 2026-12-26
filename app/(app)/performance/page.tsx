@@ -15,6 +15,7 @@ import {
 import { IconDownload, IconTarget, IconTrend, IconUpload } from "@/components/icons";
 import { computeStreak, useStore } from "@/lib/storage";
 import { buildSummaryDocument, strokeAverages, trendSeries } from "@/lib/derive";
+import { dateStamp, downloadFile } from "@/lib/download";
 import { bandFor } from "@/lib/demo-engine";
 import { BRAND } from "@/lib/viz";
 import { relativeDay } from "@/lib/format";
@@ -43,15 +44,7 @@ export default function PerformancePage() {
 
   function exportSummary() {
     const text = buildSummaryDocument(analyses, profile?.name ?? "Guest player");
-    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `compx-summary-${new Date().toISOString().slice(0, 10)}.md`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    downloadFile(text, `compx-summary-${dateStamp()}.md`, "text/markdown;charset=utf-8");
   }
 
   if (analyses.length === 0) {

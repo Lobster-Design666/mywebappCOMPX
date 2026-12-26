@@ -1,10 +1,22 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
-import type { Analysis, ChatMessage, Profile, StoreShape, StreakSummary } from "./types";
+import type {
+  Analysis,
+  Band,
+  ChatMessage,
+  PhaseNote,
+  Profile,
+  StoreShape,
+  StreakSummary,
+  StrokeKey,
+} from "./types";
+import { LEVELS, PHASES, STROKE_TYPES } from "./types";
 import { dayKey, startOfDay } from "./format";
 
 const KEY = "compx.store.v1";
+/** Most reports kept in history; older ones fall off. */
+const MAX_ANALYSES = 60;
 
 const EMPTY: StoreShape = { version: 1, profile: null, analyses: [], chat: [] };
 
@@ -30,8 +42,10 @@ function read(): StoreShape {
   }
 }
 
-function persist(next: StoreShape) {
+/** Returns false if the browser refused to save (the change then lasts only this session). */
+function persist(next: StoreShape): boolean {
   memory = next;
+  let saved = true;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(KEY, JSON.stringify(next));
@@ -49,11 +63,13 @@ function persist(next: StoreShape) {
         window.localStorage.setItem(KEY, JSON.stringify(slim));
         memory = slim;
       } catch {
-        /* give up silently — in-memory state still works for this session */
+        // Give up — in-memory state still works for this session.
+        saved = false;
       }
     }
   }
   listeners.forEach((l) => l());
+  return saved;
 }
 
 function subscribe(listener: () => void) {
@@ -101,7 +117,7 @@ export function useStore() {
 
   const addAnalysis = useCallback((analysis: Analysis) => {
     const s = getSnapshot();
-    persist({ ...s, analyses: [analysis, ...s.analyses].slice(0, 60) });
+    persist({ ...s, analyses: [analysis, ...s.analyses].slice(0, MAX_ANALYSES) });
   }, []);
 
   const removeAnalysis = useCallback((id: string) => {
@@ -117,7 +133,183 @@ export function useStore() {
     persist({ ...EMPTY });
   }, []);
 
-  return { store, saveProfile, addAnalysis, removeAnalysis, setChat, reset };
+  /** Returns false if the restored data was too big for this browser to save. */
+  const restoreBackup = useCallback((backup: StoreShape, mode: "merge" | "replace"): boolean => {
+    const current = getSnapshot();
+    if (mode === "replace") {
+      return persist({ ...backup, analyses: backup.analyses.slice(0, MAX_ANALYSES) });
+    }
+    const byId = new Map<string, Analysis>();
+    for (const a of [...current.analyses, ...backup.analyses]) if (!byId.has(a.id)) byId.set(a.id, a);
+    return persist({
+      version: 1,
+      profile: current.profile ?? backup.profile,
+      analyses: [...byId.values()]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, MAX_ANALYSES),
+      chat: current.chat.length ? current.chat : backup.chat,
+    });
+  }, []);
+
+  return { store, saveProfile, addAnalysis, removeAnalysis, setChat, reset, restoreBackup };
+}
+
+/* ----------------------------------------------------------- backup files */
+
+const BACKUP_APP = "compx";
+
+export interface BackupFile {
+  app: typeof BACKUP_APP;
+  version: 1;
+  exportedAt: string;
+  data: StoreShape;
+}
+
+/** Everything in this browser, as a JSON file the player can keep. */
+export function exportBackup(): string {
+  const file: BackupFile = {
+    app: BACKUP_APP,
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    data: getSnapshot(),
+  };
+  return JSON.stringify(file);
+}
+
+export type ParsedBackup =
+  | { ok: true; data: StoreShape; exportedAt: string | null; skipped: number }
+  | { ok: false; error: string };
+
+/**
+ * Read a backup file back in. The file may have been hand-edited or come from
+ * anywhere, so every field is checked and coerced; reports that can't be
+ * repaired are skipped rather than allowed to break the app.
+ */
+export function parseBackup(text: string): ParsedBackup {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "That file isn't a CompX backup (it couldn't be read as JSON)." };
+  }
+  const file = obj(raw);
+  const data = obj(file?.data);
+  if (!file || file.app !== BACKUP_APP || !data) {
+    return { ok: false, error: "That file isn't a CompX backup." };
+  }
+  if (typeof file.version === "number" && file.version > 1) {
+    return { ok: false, error: "This backup was made by a newer version of CompX. Refresh the page and try again." };
+  }
+
+  const rawAnalyses = Array.isArray(data.analyses) ? data.analyses : [];
+  const analyses = rawAnalyses.map(cleanAnalysis).filter((a): a is Analysis => a !== null);
+
+  const p = obj(data.profile);
+  const profile: Profile | null =
+    p && str(p.name)
+      ? {
+          name: str(p.name).slice(0, 40),
+          level: LEVELS.find((l) => l === p.level) ?? LEVELS[2],
+          createdAt: isoDate(p.createdAt) ?? new Date().toISOString(),
+        }
+      : null;
+
+  const chat: ChatMessage[] = (Array.isArray(data.chat) ? data.chat : [])
+    .map(obj)
+    .filter((m): m is Record<string, unknown> => !!m && (m.role === "user" || m.role === "assistant"))
+    .map((m) => ({ role: m.role as ChatMessage["role"], content: str(m.content).slice(0, 8000) }))
+    .filter((m) => m.content)
+    .slice(-40);
+
+  if (!analyses.length && !profile && !chat.length) {
+    return { ok: false, error: "That backup is empty — there's nothing in it to restore." };
+  }
+
+  return {
+    ok: true,
+    data: { version: 1, profile, analyses, chat },
+    exportedAt: isoDate(file.exportedAt),
+    skipped: rawAnalyses.length - analyses.length,
+  };
+}
+
+const obj = (v: unknown) =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const strList = (v: unknown, max: number) =>
+  (Array.isArray(v) ? v : []).filter((s): s is string => typeof s === "string").slice(0, max);
+const num = (v: unknown, fallback = 0) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+const score = (v: unknown) => Math.max(0, Math.min(100, Math.round(num(v))));
+const isoDate = (v: unknown) => {
+  const d = new Date(str(v));
+  return str(v) && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
+};
+const image = (v: unknown) => (str(v).startsWith("data:image/") ? str(v) : undefined);
+
+const STROKE_KEYS: StrokeKey[] = ["forehand", "backhand", "serve", "footwork"];
+const BANDS: Band[] = ["elite", "good", "developing", "needs-work"];
+
+function cleanAnalysis(value: unknown): Analysis | null {
+  const a = obj(value);
+  const id = str(a?.id);
+  const createdAt = isoDate(a?.createdAt);
+  if (!a || !id || !createdAt || !Array.isArray(a.strokes)) return null;
+
+  const strokes = a.strokes
+    .map(obj)
+    .filter((s): s is Record<string, unknown> => !!s && STROKE_KEYS.includes(s.key as StrokeKey))
+    .map((s) => ({
+      key: s.key as StrokeKey,
+      label: str(s.label) || String(s.key),
+      score: score(s.score),
+      band: BANDS.find((b) => b === s.band) ?? "developing",
+      note: str(s.note),
+    }));
+  if (!strokes.length) return null;
+
+  const phases: PhaseNote[] | undefined = Array.isArray(a.phases)
+    ? a.phases
+        .map(obj)
+        .filter((p): p is Record<string, unknown> => !!p && PHASES.some((ph) => ph.key === p.key))
+        .map((p) => ({
+          key: p.key as PhaseNote["key"],
+          label: str(p.label) || String(p.key),
+          observation: str(p.observation),
+          fix: str(p.fix),
+          rating: p.rating === "strong" || p.rating === "work-on" ? p.rating : "solid",
+          frame: image(p.frame),
+          frameTimeSec: typeof p.frameTimeSec === "number" ? p.frameTimeSec : undefined,
+        }))
+    : undefined;
+
+  return {
+    id: id.slice(0, 80),
+    fileName: str(a.fileName).slice(0, 200) || "clip",
+    fileSizeBytes: num(a.fileSizeBytes),
+    durationSec: num(a.durationSec),
+    createdAt,
+    thumbnail: image(a.thumbnail) ?? null,
+    overall: score(a.overall),
+    strokes,
+    summary: str(a.summary),
+    strengths: strList(a.strengths, 6),
+    improvements: strList(a.improvements, 6),
+    drills: (Array.isArray(a.drills) ? a.drills : [])
+      .map(obj)
+      .filter((d): d is Record<string, unknown> => !!d && !!str(d.name))
+      .map((d) => ({ name: str(d.name), duration: str(d.duration), focus: str(d.focus) }))
+      .slice(0, 6),
+    source: a.source === "ai" ? "ai" : "demo",
+    strokeType: STROKE_TYPES.find((t) => t.id === a.strokeType)?.id,
+    phases,
+    proComparisons: (Array.isArray(a.proComparisons) ? a.proComparisons : [])
+      .map(obj)
+      .filter((c): c is Record<string, unknown> => !!c && !!str(c.pro))
+      .map((c) => ({ pro: str(c.pro), difference: str(c.difference) }))
+      .slice(0, 3),
+    clipStartSec: typeof a.clipStartSec === "number" ? a.clipStartSec : undefined,
+    clipEndSec: typeof a.clipEndSec === "number" ? a.clipEndSec : undefined,
+  };
 }
 
 export function computeStreak(analyses: Analysis[]): StreakSummary {
