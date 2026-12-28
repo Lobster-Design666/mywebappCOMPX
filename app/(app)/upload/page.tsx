@@ -15,13 +15,22 @@ import {
   IconUpload,
   IconVideo,
 } from "@/components/icons";
-import { extractFrames } from "@/lib/frames";
+import { extractFrames, type FrameResult } from "@/lib/frames";
 import { useStore } from "@/lib/storage";
 import { formatBytes, formatDuration, relativeDay } from "@/lib/format";
 import { STROKE_TYPES, type Analysis, type PhaseNote, type StrokeType } from "@/lib/types";
 
 /** Thrown when the server says this visitor has hit a usage limit. */
 class RateLimitError extends Error {}
+/** Thrown when the analysis failed on the server's side and is worth retrying. */
+class RetryableError extends Error {}
+
+interface Run {
+  file: File;
+  result: FrameResult;
+  startSec: number;
+  endSec: number;
+}
 
 /**
  * Pin a small still to each phase so the report shows what the notes are based
@@ -60,6 +69,9 @@ export default function UploadPage() {
   const [stage, setStage] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [retryable, setRetryable] = useState(false);
+  /** The last extraction, kept so "Try again" can resend it without re-reading the video. */
+  const lastRun = useRef<Run | null>(null);
 
   const analyses = store.analyses;
 
@@ -85,6 +97,8 @@ export default function UploadPage() {
 
   async function analyse(startSec: number, endSec: number) {
     if (!file) return;
+    lastRun.current = null;
+    setRetryable(false);
     setStep("working");
     setProgress(0);
     setStage("Reading the file…");
@@ -103,6 +117,15 @@ export default function UploadPage() {
       return;
     }
 
+    lastRun.current = { file, result, startSec, endSec };
+    await send(lastRun.current);
+  }
+
+  /** Upload already-extracted frames. Split out so a retry skips re-reading the video. */
+  async function send({ file, result, startSec, endSec }: Run) {
+    setRetryable(false);
+    setMessage(null);
+    setStep("working");
     setStage("Analysing your technique…");
     setProgress(0.62);
 
@@ -125,8 +148,11 @@ export default function UploadPage() {
       });
       setProgress(0.9);
       if (!response.ok) {
-        const detail = (await response.json().catch(() => null)) as { error?: string } | null;
+        const detail = (await response.json().catch(() => null)) as
+          | { error?: string; retryable?: boolean }
+          | null;
         if (response.status === 429 && detail?.error) throw new RateLimitError(detail.error);
+        if (detail?.retryable && detail.error) throw new RetryableError(detail.error);
         throw new Error(detail?.error ?? `Analysis failed (${response.status})`);
       }
 
@@ -147,12 +173,16 @@ export default function UploadPage() {
 
       addAnalysis(analysis);
       setProgress(1);
+      lastRun.current = null;
       if (payload.notice) setNotice(payload.notice);
       router.push(`/analysis?id=${analysis.id}`);
     } catch (error) {
       setStep("error");
+      // Server-side failures (Gemini busy, timeouts) and dropped connections can be
+      // retried with the same frames; a usage limit can't.
+      setRetryable(!(error instanceof RateLimitError));
       setMessage(
-        error instanceof RateLimitError
+        error instanceof RateLimitError || error instanceof RetryableError
           ? error.message
           : error instanceof Error
           ? `${error.message}. Check your connection and try again.`
@@ -162,6 +192,8 @@ export default function UploadPage() {
   }
 
   function reset() {
+    lastRun.current = null;
+    setRetryable(false);
     setFile(null);
     setStep("idle");
     setMessage(null);
@@ -271,6 +303,16 @@ export default function UploadPage() {
               <Notice tone="warn" icon={<IconAlert className="h-4 w-4" />}>
                 {message}
               </Notice>
+              {retryable && lastRun.current && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button size="md" onClick={() => lastRun.current && void send(lastRun.current)}>
+                    Try again
+                  </Button>
+                  <span className="text-xs text-faint">
+                    Resends the same {lastRun.current.result.frames.length} frames — no need to pick the clip again.
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </>

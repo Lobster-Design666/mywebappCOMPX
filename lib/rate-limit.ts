@@ -51,6 +51,14 @@ export function rateLimit(
   return { ok: true, retryAfterSec: 0 };
 }
 
+/**
+ * Give back the most recent hit, for requests that failed through no fault of
+ * the caller (e.g. Gemini was busy), so a retry doesn't cost them quota.
+ */
+export function refund(scope: string, request: Request) {
+  buckets.get(`${scope}:${clientIp(request)}`)?.hits.pop();
+}
+
 /** Drop stale buckets every few minutes so memory stays bounded. */
 function sweep(now: number, windowMs: number) {
   if (now - lastSweep < 5 * 60_000) return;

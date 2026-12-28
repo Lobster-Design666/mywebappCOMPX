@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { bandFor, buildDemoAnalysis } from "@/lib/demo-engine";
 import { GeminiError, geminiJson, geminiKey, type Part } from "@/lib/gemini";
-import { rateLimit, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
+import { rateLimit, refund, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
 import { LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
 import type {
   Analysis,
@@ -21,7 +21,7 @@ const STROKE_KEYS: StrokeKey[] = ["forehand", "backhand", "serve", "footwork"];
 const ANALYZE_LIMIT = 8;
 const ANALYZE_WINDOW_MS = 60 * 60_000;
 
-/** A 1024px JPEG frame is a few hundred KB of base64; anything far bigger is not ours. */
+/** A 960px JPEG frame is a few hundred KB of base64; anything far bigger is not ours. */
 const MAX_FRAME_CHARS = 1_500_000;
 /** Must match FRAME_COUNT on the upload page. */
 const FRAME_LIMIT = 12;
@@ -270,19 +270,19 @@ export async function POST(request: Request) {
     });
   }
 
+  if (frames.length === 0) {
+    return NextResponse.json(
+      { error: "No frames could be read from that clip. Try a different video." },
+      { status: 400 },
+    );
+  }
+
   const limited = rateLimit("analyze", request, ANALYZE_LIMIT, ANALYZE_WINDOW_MS);
   if (!limited.ok) {
     return tooManyRequests(
       `You've hit the limit of ${ANALYZE_LIMIT} analyses per hour. Try again in ${waitPhrase(limited.retryAfterSec)}.`,
       limited.retryAfterSec,
     );
-  }
-
-  if (frames.length === 0) {
-    return NextResponse.json({
-      analysis: demo(),
-      notice: "No frames could be read from that file, so a demo report was generated instead.",
-    });
   }
 
   try {
@@ -393,14 +393,19 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ analysis });
   } catch (error) {
-    const rateLimited =
-      error instanceof GeminiError && (error.rateLimited || error.status === 503);
-    console.error("[analyze] falling back to demo report:", error);
-    return NextResponse.json({
-      analysis: demo(),
-      notice: rateLimited
-        ? "The free Gemini tier is busy right now, so a demo report was generated instead. Wait a minute and upload again."
-        : "The AI analysis could not be completed, so a demo report was generated instead.",
-    });
+    // No fake report here: it would be saved to history and skew the trends.
+    // The failure isn't the player's fault, so it doesn't count against their limit.
+    refund("analyze", request);
+    const busy = error instanceof GeminiError && (error.rateLimited || error.status === 503);
+    console.error("[analyze] failed:", error);
+    return NextResponse.json(
+      {
+        error: busy
+          ? "The AI analyser is busy right now. Wait a minute and try again — this attempt didn't count toward your limit."
+          : "The analysis couldn't be completed this time. Try again — this attempt didn't count toward your limit.",
+        retryable: true,
+      },
+      { status: busy ? 503 : 502 },
+    );
   }
 }

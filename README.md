@@ -47,8 +47,12 @@ walks a list of candidate models, treating 404 (model retired for this key), 503
 free tier where any single model can be briefly unavailable. Note Gemini frames
 its SSE stream with CRLF CRLF, not LF LF.
 
-Both routes degrade to the demo engine on a missing key, a refusal, a parse
-failure or a network error — the UI always gets a usable response.
+With no API key, both routes use the demo engine so the app can be tried
+locally. With a key, a failed analysis (Gemini busy, refusal, parse or network
+error) returns a retryable error instead of a simulated report — a fake report
+would be saved to history and skew the trends. The upload page offers **Try
+again**, which resends the frames it already extracted, and the failed attempt
+is refunded from the hourly limit. Chat still falls back to a canned reply.
 
 ## Storage
 
