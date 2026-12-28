@@ -37,9 +37,11 @@ analysis.
    validated server-side before it reaches the client. For each swing phase the
    model names the frame its note is based on, and the report shows a small
    still of that frame beside the note.
-4. **`POST /api/chat`** streams a reply from the same model, with the most recent
-   report injected into the system prompt so answers are grounded in the player's
-   actual results.
+4. **`POST /api/chat`** streams a reply from the same model, grounded in the
+   player's actual results: the report they opened the coach from (or their
+   latest), including phase notes, pro comparisons and drills, plus a short
+   history of recent scores for progress questions. `lib/coach.ts` builds this
+   on the client without images, and the route rebuilds it field by field.
 
 `lib/gemini.ts` talks to the REST API over `fetch` — no AI SDK dependency. It
 walks a list of candidate models, treating 404 (model retired for this key), 503
@@ -100,6 +102,7 @@ lib/
   storage.ts            localStorage store + streak computation
   derive.ts             week buckets, heatmap cells, summary export
   compare.ts            report diffing and default before/after pairing
+  coach.ts              what the coach chat is told about the player's reports
   demo-engine.ts        deterministic fallback analysis
   viz.ts                validated chart palettes
 ```

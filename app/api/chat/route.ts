@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { GeminiError, geminiKey, geminiStream } from "@/lib/gemini";
 import { rateLimit, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
-import { LEVELS } from "@/lib/types";
-import type { Analysis, ChatMessage } from "@/lib/types";
+import { LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
+import type { Analysis, ChatMessage, StrokeKey } from "@/lib/types";
+import type { HistoryPoint } from "@/lib/coach";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -41,8 +42,9 @@ function sanitizeAnalysis(raw: unknown): Analysis | null {
     overall: score(a.overall),
     strokes: list(a.strokes, 4).map((s) => {
       const r = (s ?? {}) as Record<string, unknown>;
+      const key = (["forehand", "backhand", "serve", "footwork"] as StrokeKey[]).find((k) => k === r.key);
       return {
-        key: "forehand",
+        key: key ?? "forehand",
         label: text(r.label, 40) || "Stroke",
         score: score(r.score),
         band: "developing",
@@ -50,7 +52,7 @@ function sanitizeAnalysis(raw: unknown): Analysis | null {
       };
     }),
     summary: text(a.summary, 1200),
-    strengths: [],
+    strengths: list(a.strengths, 4).map((s) => text(s)).filter(Boolean),
     improvements: list(a.improvements, 4).map((i) => text(i)).filter(Boolean),
     drills: list(a.drills, 4).map((d) => {
       const r = (d ?? {}) as Record<string, unknown>;
@@ -61,39 +63,105 @@ function sanitizeAnalysis(raw: unknown): Analysis | null {
       };
     }),
     source: a.source === "ai" ? "ai" : "demo",
+    strokeType: STROKE_TYPES.find((s) => s.id === a.strokeType)?.id,
+    phases: list(a.phases, 4).flatMap((p) => {
+      const r = (p ?? {}) as Record<string, unknown>;
+      const phase = PHASES.find((ph) => ph.key === r.key);
+      if (!phase) return [];
+      const rating = r.rating === "strong" || r.rating === "work-on" ? r.rating : "solid";
+      return [{ key: phase.key, label: phase.label, observation: text(r.observation), fix: text(r.fix), rating }];
+    }),
+    proComparisons: list(a.proComparisons, 3).flatMap((p) => {
+      const r = (p ?? {}) as Record<string, unknown>;
+      const pro = text(r.pro, 60);
+      const difference = text(r.difference);
+      return pro && difference ? [{ pro, difference }] : [];
+    }),
   };
 }
 
-function analysisContext(analysis: Analysis | null): string {
+/** Past sessions for progress questions: dates, strokes and overall scores only. */
+function sanitizeHistory(raw: unknown): HistoryPoint[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(-8).flatMap((h) => {
+    const r = (h ?? {}) as Record<string, unknown>;
+    const date = new Date(text(r.createdAt, 40));
+    if (Number.isNaN(date.getTime())) return [];
+    return [
+      {
+        createdAt: date.toISOString(),
+        strokeType: STROKE_TYPES.find((s) => s.id === r.strokeType)?.id,
+        overall: score(r.overall),
+        demo: r.demo === true,
+        open: r.open === true,
+      },
+    ];
+  });
+}
+
+const strokeName = (id?: string) => STROKE_TYPES.find((s) => s.id === id)?.label.toLowerCase();
+const shortDate = (iso: string) =>
+  new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+function historyContext(history: HistoryPoint[]): string {
+  if (history.length < 2) return "";
+  const lines = history.map(
+    (h) => `- ${shortDate(h.createdAt)}: ${strokeName(h.strokeType) ?? "clip"} ${h.overall}/100${h.demo ? " (demo, not real)" : ""}${h.open ? " ← the report open now" : ""}`,
+  );
+  return [
+    "",
+    "Their sessions so far, oldest first (overall score per clip). Use this for questions about progress, and only compare like strokes:",
+    ...lines,
+  ].join("\n");
+}
+
+function analysisContext(analysis: Analysis | null, olderReport: boolean, history: HistoryPoint[]): string {
   if (!analysis) {
     return "The player has not analysed any footage yet. If they ask about their own technique, tell them to upload a clip first, then answer the general question as best you can.";
   }
+  const stroke = strokeName(analysis.strokeType);
+  const phases = analysis.phases ?? [];
+  const pros = analysis.proComparisons ?? [];
   return [
-    `Their most recent analysis (${analysis.fileName}, uploaded ${new Date(
+    `${olderReport ? "The report the player has open — an older one, not their latest" : "Their most recent analysis"} (${analysis.fileName}, uploaded ${new Date(
       analysis.createdAt,
-    ).toDateString()}) scored ${analysis.overall}/100 overall.`,
+    ).toDateString()}${stroke ? `, a ${stroke} clip` : ""}) scored ${analysis.overall}/100 overall.`,
+    olderReport ? "Talk about this report. If they ask about recent form, use the session history below." : "",
     "",
     "Per-stroke results:",
     analysis.strokes.map((s) => `- ${s.label}: ${s.score}/100 — ${s.note}`).join("\n"),
     "",
     `Summary given to them: ${analysis.summary}`,
+    analysis.strengths.length
+      ? `\nStrengths noted:\n${analysis.strengths.map((s) => `- ${s}`).join("\n")}`
+      : "",
     analysis.improvements.length
       ? `\nCorrections already flagged:\n${analysis.improvements.map((i) => `- ${i}`).join("\n")}`
+      : "",
+    phases.length
+      ? `\nPhase by phase:\n${phases
+          .map((p) => `- ${p.label} (${p.rating}): ${p.observation}${p.fix ? ` Fix: ${p.fix}` : ""}`)
+          .join("\n")}`
+      : "",
+    pros.length ? `\nCompared with pros:\n${pros.map((p) => `- ${p.pro}: ${p.difference}`).join("\n")}` : "",
+    analysis.drills.length
+      ? `\nDrills prescribed:\n${analysis.drills.map((d) => `- ${d.name} (${d.duration}): ${d.focus}`).join("\n")}`
       : "",
     analysis.source === "demo"
       ? "\nNote: this report was simulated in demo mode, not derived from real footage. Do not present its specifics as observed fact — if the player asks about details, say the numbers are placeholders."
       : "",
+    historyContext(history),
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-function systemPrompt(analysis: Analysis | null, level: string) {
+function systemPrompt(analysis: Analysis | null, olderReport: boolean, history: HistoryPoint[], level: string) {
   return [
     "You are Coach CompX, a tennis coach talking to a player through a chat window.",
     `The player describes their level as: ${level}.`,
     "",
-    analysisContext(analysis),
+    analysisContext(analysis, olderReport, history),
     "",
     "How to reply:",
     "- Answer in two or three short paragraphs at most. This is a chat, not an article.",
@@ -138,7 +206,7 @@ function textStream(text: string): ReadableStream<Uint8Array> {
 }
 
 export async function POST(request: Request) {
-  let body: { messages?: ChatMessage[]; analysis?: unknown; level?: string };
+  let body: { messages?: ChatMessage[]; analysis?: unknown; olderReport?: unknown; history?: unknown; level?: string };
   try {
     body = await request.json();
   } catch {
@@ -161,6 +229,8 @@ export async function POST(request: Request) {
   while (messages.length && messages[0].role === "assistant") messages.shift();
 
   const analysis = sanitizeAnalysis(body.analysis);
+  const olderReport = !!analysis && body.olderReport === true;
+  const history = analysis ? sanitizeHistory(body.history) : [];
   // Only accept a known level: this string goes straight into the prompt.
   const level = LEVELS.find((l) => l === body.level) ?? "Intermediate";
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -184,7 +254,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const stream = await geminiStream({ system: systemPrompt(analysis, level), messages });
+    const stream = await geminiStream({ system: systemPrompt(analysis, olderReport, history, level), messages });
     return new Response(stream, { headers });
   } catch (error) {
     const busy =

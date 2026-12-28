@@ -1,6 +1,7 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/app-shell";
 import { Button, ButtonLink, Notice, Pill } from "@/components/ui";
@@ -14,6 +15,8 @@ import {
   IconUser,
 } from "@/components/icons";
 import { useStore } from "@/lib/storage";
+import { coachContext, focusReport } from "@/lib/coach";
+import { relativeDay } from "@/lib/format";
 import type { ChatMessage } from "@/lib/types";
 
 /** Thrown when the server says this visitor has hit a usage limit. */
@@ -64,6 +67,7 @@ function Bubble({ message, streaming }: { message: ChatMessage; streaming?: bool
 function CoachView() {
   const params = useSearchParams();
   const preset = params.get("q");
+  const reportId = params.get("report");
   const { store, setChat } = useStore();
 
   const [draft, setDraft] = useState("");
@@ -73,7 +77,8 @@ function CoachView() {
   const presetSent = useRef(false);
 
   const messages = store.chat;
-  const analysis = store.analyses[0] ?? null;
+  const analysis = useMemo(() => focusReport(store.analyses, reportId), [store.analyses, reportId]);
+  const context = useMemo(() => coachContext(store.analyses, analysis), [store.analyses, analysis]);
   const busy = streamingText !== null;
 
   const scrollToEnd = useCallback(() => {
@@ -101,7 +106,7 @@ function CoachView() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             messages: next,
-            analysis,
+            ...context,
             level: store.profile?.level ?? "Intermediate",
           }),
         });
@@ -138,7 +143,7 @@ function CoachView() {
         scrollToEnd();
       }
     },
-    [analysis, busy, messages, scrollToEnd, setChat, store.profile?.level],
+    [context, busy, messages, scrollToEnd, setChat, store.profile?.level],
   );
 
   // A question handed over from the analysis page fires once on arrival.
@@ -170,10 +175,17 @@ function CoachView() {
 
       {analysis ? (
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <Pill tone="mint">Using your latest report</Pill>
+          <Pill tone="mint">
+            {context.olderReport ? `Using your report from ${relativeDay(analysis.createdAt).toLowerCase()}` : "Using your latest report"}
+          </Pill>
           <span className="truncate text-xs text-faint">
             {analysis.fileName} · {analysis.overall}/100
           </span>
+          {context.olderReport && (
+            <Link href="/coach" replace className="text-xs text-muted underline hover:text-lime focus-ring">
+              Use latest instead
+            </Link>
+          )}
         </div>
       ) : (
         <div className="mb-4">

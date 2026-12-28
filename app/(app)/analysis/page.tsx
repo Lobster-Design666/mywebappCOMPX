@@ -74,7 +74,9 @@ function AnalysisView() {
     );
   }
 
-  const weakest = [...analysis.strokes].sort((a, b) => a.score - b.score)[0];
+  // A stroke scored 0 wasn't in the clip, so it can't be the weakest one.
+  const scored = analysis.strokes.filter((s) => s.score > 0);
+  const weakest = [...(scored.length ? scored : analysis.strokes)].sort((a, b) => a.score - b.score)[0];
   const strokeMeta = STROKE_TYPES.find((s) => s.id === analysis.strokeType);
 
   return (
@@ -361,7 +363,7 @@ function AnalysisView() {
                 ].map((question) => (
                   <Link
                     key={question}
-                    href={`/coach?q=${encodeURIComponent(question)}`}
+                    href={`/coach?report=${analysis.id}&q=${encodeURIComponent(question)}`}
                     className="rounded-full border border-line bg-panel px-3.5 py-1.5 text-xs text-muted transition-colors hover:border-lime hover:text-lime focus-ring"
                   >
                     {question}
@@ -369,7 +371,7 @@ function AnalysisView() {
                 ))}
               </div>
 
-              <ButtonLink href="/coach" size="md" className="mt-5">
+              <ButtonLink href={`/coach?report=${analysis.id}`} size="md" className="mt-5">
                 Open coach chat
                 <IconArrowRight className="h-4 w-4" />
               </ButtonLink>
