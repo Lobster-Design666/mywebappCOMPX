@@ -28,11 +28,24 @@ class RateLimitError extends Error {}
 class RetryableError extends Error {}
 
 interface Run {
+  /** Report id, fixed per clip so a retry reuses the video already being saved. */
+  id: string;
   file: File;
   result: FrameResult;
   startSec: number;
   endSec: number;
+  /** Saving the clip for playback, started alongside the analysis request. */
+  saving?: Promise<boolean>;
 }
+
+/** Give up on an analysis request after this long, so the screen never spins forever. */
+const ANALYZE_TIMEOUT_MS = 120_000;
+/** Longest we'll hold the report back waiting for the clip to finish saving. */
+const SAVE_WAIT_MS = 5_000;
+
+const newId = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `a_${Date.now()}`;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * Pin a small still to each phase so the report shows what the notes are based
@@ -105,7 +118,9 @@ export default function UploadPage() {
     if (!file) return;
     lastRun.current = null;
     setRetryable(false);
-    setSegment({ start: startSec, end: endSec });
+    // No looping preview yet: phones can only decode so many videos at once, and
+    // a second one playing can stall frame extraction.
+    setSegment(null);
     setStep("working");
     setProgress(0);
     setStage("Reading the file…");
@@ -124,21 +139,30 @@ export default function UploadPage() {
       return;
     }
 
-    lastRun.current = { file, result, startSec, endSec };
+    lastRun.current = { id: newId(), file, result, startSec, endSec };
     await send(lastRun.current);
   }
 
   /** Upload already-extracted frames. Split out so a retry skips re-reading the video. */
-  async function send({ file, result, startSec, endSec }: Run) {
+  async function send(run: Run) {
+    const { id, file, result, startSec, endSec } = run;
     setRetryable(false);
     setMessage(null);
     setStep("working");
     setStage("Analysing your technique…");
+    setSegment({ start: startSec, end: endSec });
     setProgress(0.62);
+
+    // Save the clip for playback while the server works, rather than after.
+    run.saving ??= saveVideo(id, file);
+
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), ANALYZE_TIMEOUT_MS);
 
     try {
       const response = await fetch("/api/analyze", {
         method: "POST",
+        signal: abort.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           fileName: file.name,
@@ -171,22 +195,25 @@ export default function UploadPage() {
       const analysis: Analysis = {
         ...payload.analysis,
         phases: attachPhaseFrames(payload.analysis.phases, result.previews, result.times),
-        id:
-          typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? crypto.randomUUID()
-            : `a_${Date.now()}`,
+        id,
         createdAt: new Date().toISOString(),
       };
 
       addAnalysis(analysis);
-      // Keep the clip on this device so the report can replay it. Best effort.
-      setStage("Saving your clip for playback…");
-      await saveVideo(analysis.id, file);
+      // Usually finished by now; never hold the report back for long over it.
+      setStage("Opening your report…");
+      await Promise.race([run.saving, sleep(SAVE_WAIT_MS)]);
       setProgress(1);
       lastRun.current = null;
       if (payload.notice) setNotice(payload.notice);
       router.push(`/analysis?id=${analysis.id}`);
-    } catch (error) {
+    } catch (rawError) {
+      const error =
+        rawError instanceof DOMException && rawError.name === "AbortError"
+          ? new RetryableError(
+              "The analysis is taking far longer than usual, so it was stopped. Try again — this usually goes through on a second attempt.",
+            )
+          : rawError;
       setStep("error");
       // Server-side failures (Gemini busy, timeouts) and dropped connections can be
       // retried with the same frames; a usage limit can't.
@@ -198,6 +225,8 @@ export default function UploadPage() {
           ? `${error.message}. Check your connection and try again.`
           : "Something went wrong analysing that clip.",
       );
+    } finally {
+      clearTimeout(timer);
     }
   }
 
