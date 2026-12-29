@@ -139,6 +139,13 @@ function loadData(video: HTMLVideoElement): Promise<void> {
     };
     video.addEventListener("loadeddata", done, { once: true });
     video.addEventListener("canplay", done, { once: true });
+    // iPhone Safari ignores preload and won't decode a single frame of a fresh
+    // camera recording until it plays. A muted play-then-pause gets pixels flowing
+    // instead of waiting out the full timeout.
+    video
+      .play()
+      .then(() => video.pause())
+      .catch(() => {});
   });
 }
 

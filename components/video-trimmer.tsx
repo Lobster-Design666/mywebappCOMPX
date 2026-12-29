@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Notice, Pill } from "./ui";
-import { IconAlert, IconCheck, IconClose, IconInfo, IconPlay, IconTarget } from "./icons";
+import { IconAlert, IconCheck, IconClose, IconInfo, IconPlay, IconSpinner, IconTarget } from "./icons";
 import { formatDuration } from "@/lib/format";
 
 /** Twelve frames across this span land roughly 0.4 s apart: close enough to follow one swing. */
@@ -41,6 +41,10 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [strip, setStrip] = useState<string[]>([]);
+  /** True once the preview has painted a frame. */
+  const [frameReady, setFrameReady] = useState(false);
+  /** Set if no frame has painted after a few seconds, to explain the black box. */
+  const [slowPreview, setSlowPreview] = useState(false);
 
   // Revoke one tick after unmount rather than immediately. React's dev-mode
   // double mount (mount → cleanup → mount) cancels the pending revoke, so the
@@ -148,7 +152,23 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
     setPlayhead(s);
     pendingSeek.current = s;
     flushSeek();
+
+    // iPhone Safari loads a just-recorded clip's metadata but won't decode or
+    // paint any frame until it has played once, so the preview stays black.
+    // A muted play-then-pause wakes the decoder (muted inline play is allowed).
+    if (video.readyState < 2) {
+      video
+        .play()
+        .then(() => video.pause())
+        .catch(() => {});
+    }
   }, [flushSeek]);
+
+  useEffect(() => {
+    if (frameReady) return;
+    const timer = window.setTimeout(() => setSlowPreview(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, [frameReady]);
 
   /* --------------------------------------------------------- filmstrip ---- */
   /* Built on a second, hidden video element so it never competes with the
@@ -405,12 +425,17 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
       <div className="relative overflow-hidden rounded-2xl border border-line bg-black">
         <video
           ref={videoRef}
-          src={url}
+          // The #t fragment nudges Safari into decoding a first frame to show.
+          src={`${url}#t=0.001`}
           playsInline
           muted
           preload="auto"
           onLoadedMetadata={onLoaded}
-          onSeeked={onSeeked}
+          onLoadedData={() => setFrameReady(true)}
+          onSeeked={(e) => {
+            if (e.currentTarget.readyState >= 2) setFrameReady(true);
+            onSeeked();
+          }}
           onEnded={onEnded}
           onTimeUpdate={onTimeUpdate}
           onPlay={() => setPlaying(true)}
@@ -423,6 +448,22 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
           }
           className="max-h-[46vh] w-full cursor-pointer bg-black object-contain"
         />
+
+        {!frameReady && !error && (
+          <div className="pointer-events-none absolute inset-0 grid place-items-center p-6 text-center">
+            {slowPreview ? (
+              <p className="max-w-xs text-sm leading-relaxed text-muted">
+                The preview isn&apos;t showing on this device, but the clip can still be analysed. Set
+                your selection below and tap <span className="text-text">Analyse this segment</span>.
+              </p>
+            ) : (
+              <span className="flex items-center gap-2 text-sm text-muted">
+                <IconSpinner className="h-4 w-4" />
+                Loading preview…
+              </span>
+            )}
+          </div>
+        )}
 
         {/* live position readout, so you always know where the frame sits */}
         <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2">
@@ -575,7 +616,7 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button size="lg" onClick={() => onConfirm(start, end || duration)}>
+        <Button size="lg" onClick={() => onConfirm(start, end > start ? end : Number.POSITIVE_INFINITY)}>
           <IconCheck className="h-4 w-4" />
           Analyse this segment
         </Button>
