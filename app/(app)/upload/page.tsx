@@ -60,6 +60,8 @@ export default function UploadPage() {
   const router = useRouter();
   const { store, addAnalysis, removeAnalysis } = useStore();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  /** Same as inputRef but with `capture`, so phones open the camera straight away. */
+  const cameraRef = useRef<HTMLInputElement | null>(null);
 
   const [dragging, setDragging] = useState(false);
   const [step, setStep] = useState<Step>("idle");
@@ -276,6 +278,20 @@ export default function UploadPage() {
                 e.target.value = "";
               }}
             />
+            <input
+              ref={cameraRef}
+              type="file"
+              accept="video/*"
+              capture="environment"
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                if (picked) choose(picked);
+                e.target.value = "";
+              }}
+            />
             <div className="flex flex-col items-center px-6 py-14 text-center sm:py-20">
               <span className="mb-5 grid h-16 w-16 place-items-center rounded-full bg-lime/10 text-lime transition-all duration-200 group-hover:scale-110 group-hover:bg-lime group-hover:text-ink">
                 <IconUpload className="h-7 w-7" />
@@ -283,11 +299,24 @@ export default function UploadPage() {
               <h2 className="text-lg font-semibold text-text sm:text-xl">
                 Drag &amp; drop your tennis footage
               </h2>
-              <p className="mt-1.5 text-sm text-muted">or browse from this device</p>
-              <Button type="button" size="lg" className="mt-6" onClick={() => inputRef.current?.click()}>
-                <IconUpload className="h-4 w-4" />
-                Choose a video
-              </Button>
+              <p className="mt-1.5 text-sm text-muted">
+                or browse from this device
+                <span className="hidden pointer-coarse:inline">, or film one right now</span>
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <Button type="button" size="lg" onClick={() => inputRef.current?.click()}>
+                  <IconUpload className="h-4 w-4" />
+                  Choose a video
+                </Button>
+                {/* Phones and tablets only: on a laptop `capture` is ignored and this would
+                    just open the same file picker. */}
+                <span className="hidden pointer-coarse:contents">
+                  <Button type="button" variant="secondary" size="lg" onClick={() => cameraRef.current?.click()}>
+                    <IconVideo className="h-4 w-4" />
+                    Record a video
+                  </Button>
+                </span>
+              </div>
               <p className="mt-6 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-faint">
                 <span>MP4, MOV, WebM, AVI</span>
                 <span aria-hidden="true">·</span>
@@ -368,6 +397,7 @@ export default function UploadPage() {
               "Get your whole body in frame, head to feet.",
               "Daylight or a well-lit indoor court. Dusk loses the racquet.",
               "One or two clean swings beats a full rally.",
+              "Recording on your phone? Hold it sideways and prop it up — a steady shot reads best.",
             ].map((tip) => (
               <li key={tip} className="flex items-start gap-3 text-sm text-muted">
                 <IconCheck className="mt-0.5 h-4 w-4 shrink-0 text-mint" />
