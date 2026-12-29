@@ -396,7 +396,8 @@ export async function POST(request: Request) {
     // No fake report here: it would be saved to history and skew the trends.
     // The failure isn't the player's fault, so it doesn't count against their limit.
     refund("analyze", request);
-    const busy = error instanceof GeminiError && (error.rateLimited || error.status === 503);
+    const busy =
+      error instanceof GeminiError && (error.rateLimited || error.status === 503 || error.status === 504);
     console.error("[analyze] failed:", error);
     return NextResponse.json(
       {

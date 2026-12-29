@@ -67,6 +67,14 @@ function extractText(payload: GeminiResponse): string {
   return text;
 }
 
+/**
+ * How long one model gets to answer before we move on to the next. A model
+ * under heavy load can sit on a request for minutes; without a cap, one slow
+ * model would hold the whole analysis hostage while faster ones sat idle.
+ * Two attempts fit inside the client's 2-minute limit.
+ */
+const MODEL_TIMEOUT_MS = 50_000;
+
 async function callModel(
   model: string,
   body: unknown,
@@ -74,11 +82,28 @@ async function callModel(
   stream: boolean,
 ): Promise<Response> {
   const method = stream ? "streamGenerateContent?alt=sse&" : "generateContent?";
-  return fetch(`${ENDPOINT}/${model}:${method}key=${encodeURIComponent(key)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), MODEL_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${ENDPOINT}/${model}:${method}key=${encodeURIComponent(key)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: abort.signal,
+    });
+    if (stream) {
+      // The first bytes are in, so the model is answering; let the stream run.
+      clearTimeout(timer);
+      return response;
+    }
+    // Read the whole reply under the same deadline, then hand back a plain copy.
+    const text = await response.text();
+    clearTimeout(timer);
+    return new Response(text, { status: response.status, headers: response.headers });
+  } catch (error) {
+    clearTimeout(timer);
+    throw error;
+  }
 }
 
 /**
@@ -90,22 +115,29 @@ async function callModel(
  * is a real error and stops the walk immediately.
  */
 const RETRY_NEXT = new Set([404, 429, 503]);
+const TIMED_OUT = 504;
 
 async function withModel(body: unknown, key: string, stream: boolean): Promise<Response> {
   let lastError: GeminiError | null = null;
 
   for (const model of MODELS) {
     let response: Response;
+    const began = Date.now();
     try {
       response = await callModel(model, body, key, stream);
     } catch (networkError) {
+      const timedOut = networkError instanceof Error && networkError.name === "AbortError";
+      console.warn(`[gemini] ${model} ${timedOut ? "timed out" : "network error"} after ${Date.now() - began}ms`);
       lastError = new GeminiError(
-        `Network error reaching ${model}: ${networkError instanceof Error ? networkError.message : "unknown"}`,
-        0,
+        timedOut
+          ? `${model} gave no answer within ${MODEL_TIMEOUT_MS / 1000}s`
+          : `Network error reaching ${model}: ${networkError instanceof Error ? networkError.message : "unknown"}`,
+        timedOut ? TIMED_OUT : 0,
       );
       continue;
     }
 
+    console.info(`[gemini] ${model} -> ${response.status} in ${Date.now() - began}ms`);
     if (response.ok) return response;
 
     const detail = await response.text().catch(() => "");
