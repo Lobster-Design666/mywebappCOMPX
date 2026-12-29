@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useMemo } from "react";
+import { Suspense, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/app-shell";
@@ -26,6 +26,7 @@ import {
   IconUpload,
   IconVideo,
 } from "@/components/icons";
+import { SwingPlayer, type SwingPlayerHandle } from "@/components/swing-player";
 import { useStore } from "@/lib/storage";
 import { formatDuration, relativeDay } from "@/lib/format";
 import { BRAND } from "@/lib/viz";
@@ -49,6 +50,8 @@ function AnalysisView() {
   const params = useSearchParams();
   const id = params.get("id");
   const { store } = useStore();
+  const player = useRef<SwingPlayerHandle>(null);
+  const [hasVideo, setHasVideo] = useState(false);
 
   const analysis: Analysis | null = useMemo(() => {
     if (id) return store.analyses.find((a) => a.id === id) ?? null;
@@ -230,6 +233,9 @@ function AnalysisView() {
                   : "How the swing develops from preparation to finish"
               }
             />
+            <div className="mb-7">
+              <SwingPlayer key={analysis.id} analysis={analysis} ref={player} onAvailable={setHasVideo} />
+            </div>
             <ol className="relative space-y-5 border-l border-line pl-6">
               {analysis.phases.map((phase) => {
                 const tone = PHASE_TONE[phase.rating];
@@ -253,6 +259,18 @@ function AnalysisView() {
                             <figcaption className="absolute right-1.5 bottom-1.5 rounded bg-ink/85 px-1.5 py-0.5 text-[10px] font-semibold text-lime tabular-nums">
                               {phase.frameTimeSec.toFixed(1)}s
                             </figcaption>
+                          )}
+                          {hasVideo && typeof phase.frameTimeSec === "number" && (
+                            <button
+                              type="button"
+                              onClick={() => player.current?.jumpTo(phase.frameTimeSec!)}
+                              className="absolute inset-0 flex items-end justify-start p-1.5 focus-ring"
+                              aria-label={`Show ${phase.label.toLowerCase()} in the video`}
+                            >
+                              <span className="rounded bg-lime px-1.5 py-0.5 text-[10px] font-bold text-ink">
+                                ▶ Watch
+                              </span>
+                            </button>
                           )}
                         </figure>
                       )}

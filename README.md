@@ -74,6 +74,12 @@ it. Imported files are validated field by field (`parseBackup` in
 `lib/storage.ts`), so a damaged or hand-edited backup skips bad reports rather
 than breaking the app.
 
+The original clips are kept separately in **IndexedDB** (`lib/video-store.ts`),
+keyed by report id, so a report can replay its swing with each phase marked on
+the timeline, slow motion and looping (`components/swing-player.tsx`). Videos
+stay on the device that analysed them, only the five most recent are kept, and
+they aren't part of backups — a report without its video falls back to stills.
+
 To swap in a real database later, `useStore()` is the only surface that touches
 persistence — replace its internals and the pages are unchanged.
 
@@ -103,6 +109,7 @@ lib/
   derive.ts             week buckets, heatmap cells, summary export
   compare.ts            report diffing and default before/after pairing
   coach.ts              what the coach chat is told about the player's reports
+  video-store.ts        on-device clip storage (IndexedDB) for report playback
   demo-engine.ts        deterministic fallback analysis
   viz.ts                validated chart palettes
 ```

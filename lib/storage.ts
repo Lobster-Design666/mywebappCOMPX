@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
+import { clearVideos, deleteVideo } from "./video-store";
 import type {
   Analysis,
   Band,
@@ -123,6 +124,7 @@ export function useStore() {
   const removeAnalysis = useCallback((id: string) => {
     const s = getSnapshot();
     persist({ ...s, analyses: s.analyses.filter((a) => a.id !== id) });
+    void deleteVideo(id);
   }, []);
 
   const setChat = useCallback((chat: ChatMessage[]) => {
@@ -131,6 +133,7 @@ export function useStore() {
 
   const reset = useCallback(() => {
     persist({ ...EMPTY });
+    void clearVideos();
   }, []);
 
   /** Returns false if the restored data was too big for this browser to save. */

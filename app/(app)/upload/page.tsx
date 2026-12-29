@@ -16,6 +16,8 @@ import {
   IconVideo,
 } from "@/components/icons";
 import { extractFrames, type FrameResult } from "@/lib/frames";
+import { saveVideo } from "@/lib/video-store";
+import { SegmentLoop } from "@/components/segment-loop";
 import { useStore } from "@/lib/storage";
 import { formatBytes, formatDuration, relativeDay } from "@/lib/format";
 import { STROKE_TYPES, type Analysis, type PhaseNote, type StrokeType } from "@/lib/types";
@@ -72,6 +74,8 @@ export default function UploadPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
+  /** The part of the clip being analysed, looped on the waiting screen. */
+  const [segment, setSegment] = useState<{ start: number; end: number } | null>(null);
   /** The last extraction, kept so "Try again" can resend it without re-reading the video. */
   const lastRun = useRef<Run | null>(null);
 
@@ -101,6 +105,7 @@ export default function UploadPage() {
     if (!file) return;
     lastRun.current = null;
     setRetryable(false);
+    setSegment({ start: startSec, end: endSec });
     setStep("working");
     setProgress(0);
     setStage("Reading the file…");
@@ -174,6 +179,9 @@ export default function UploadPage() {
       };
 
       addAnalysis(analysis);
+      // Keep the clip on this device so the report can replay it. Best effort.
+      setStage("Saving your clip for playback…");
+      await saveVideo(analysis.id, file);
       setProgress(1);
       lastRun.current = null;
       if (payload.notice) setNotice(payload.notice);
@@ -361,11 +369,21 @@ export default function UploadPage() {
       {/* ------------------------------------------------------- step 3 */}
       {step === "working" && (
         <Card>
-          <div className="flex flex-col items-center px-4 py-14 text-center">
-            <span className="mb-5 grid h-16 w-16 place-items-center rounded-full bg-lime/10 text-lime">
-              <IconSpinner className="h-7 w-7" />
-            </span>
-            <h2 className="text-lg font-semibold text-text">{stage}</h2>
+          <div className={`flex flex-col items-center px-4 text-center ${file && segment ? "py-6" : "py-14"}`}>
+            {file && segment ? (
+              <div className="mb-6 w-full max-w-xl">
+                <SegmentLoop file={file} start={segment.start} end={segment.end} />
+                <p className="mt-2 text-xs text-faint">The part of your clip being analysed, on repeat</p>
+              </div>
+            ) : (
+              <span className="mb-5 grid h-16 w-16 place-items-center rounded-full bg-lime/10 text-lime">
+                <IconSpinner className="h-7 w-7" />
+              </span>
+            )}
+            <h2 className="flex items-center gap-2 text-lg font-semibold text-text">
+              {file && segment && <IconSpinner className="h-5 w-5 text-lime" />}
+              {stage}
+            </h2>
             <p className="mt-1.5 max-w-md text-sm text-muted">
               Frames are pulled from the clip on this device — the video itself is never uploaded.
               Analysis usually takes 15–40 seconds.
