@@ -21,7 +21,14 @@ import { UndoToast } from "@/components/undo-toast";
 import { SegmentLoop } from "@/components/segment-loop";
 import { useStore } from "@/lib/storage";
 import { formatBytes, formatDuration, relativeDay } from "@/lib/format";
-import { STROKE_TYPES, type Analysis, type PhaseNote, type StrokeType } from "@/lib/types";
+import {
+  CAMERA_VIEWS,
+  STROKE_TYPES,
+  type Analysis,
+  type CameraView,
+  type PhaseNote,
+  type StrokeType,
+} from "@/lib/types";
 
 /** Thrown when the server says this visitor has hit a usage limit. */
 class RateLimitError extends Error {}
@@ -83,6 +90,7 @@ export default function UploadPage() {
   const [step, setStep] = useState<Step>("idle");
   const [file, setFile] = useState<File | null>(null);
   const [strokeType, setStrokeType] = useState<StrokeType>("forehand");
+  const [cameraView, setCameraView] = useState<CameraView>("side");
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState("");
   const [message, setMessage] = useState<string | null>(null);
@@ -184,6 +192,7 @@ export default function UploadPage() {
           frames: result.frames,
           times: result.times,
           strokeType,
+          cameraView,
           level: store.profile?.level ?? "Intermediate",
         }),
       });
@@ -282,39 +291,68 @@ export default function UploadPage() {
 
   /* ------------------------------------------------------------------ views */
 
-  const strokePicker = (
-    <div>
-      <p className="mb-2 text-sm font-medium text-text">Which stroke does this clip show?</p>
-      <p className="mb-3 text-xs text-faint">
-        Naming it means the analysis focuses on that stroke instead of guessing across all of them.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        {STROKE_TYPES.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            onClick={() => setStrokeType(s.id)}
-            aria-pressed={strokeType === s.id}
-            className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors focus-ring ${
-              strokeType === s.id
-                ? "border-lime bg-lime text-ink"
-                : "border-line bg-panel-2 text-muted hover:border-lime hover:text-lime"
-            }`}
-          >
-            {s.label}
-          </button>
-        ))}
+  const pros = STROKE_TYPES.find((s) => s.id === strokeType)?.pros ?? [];
+  const view = CAMERA_VIEWS.find((v) => v.id === cameraView) ?? CAMERA_VIEWS[0];
+
+  // Asked before the clip goes in, and kept in view above the trimmer, so it
+  // gets checked before Analyse rather than forgotten below the fold.
+  const settings = (
+    <Card className="mb-5">
+      <SectionTitle
+        title={step === "configure" ? "Check before you analyse" : "Before you upload"}
+        hint="Telling CompX what it's looking at makes the report far more accurate."
+      />
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div>
+          <p className="mb-2 text-sm font-medium text-text">1. Which stroke does this clip show?</p>
+          <div className="flex flex-wrap gap-2">
+            {STROKE_TYPES.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setStrokeType(s.id)}
+                aria-pressed={strokeType === s.id}
+                className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors focus-ring ${
+                  strokeType === s.id
+                    ? "border-lime bg-lime text-ink"
+                    : "border-line bg-panel-2 text-muted hover:border-lime hover:text-lime"
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          {pros.length > 0 && (
+            <p className="mt-3 text-xs text-faint">
+              Compared against <span className="text-muted">{pros.join(", ")}</span>.
+            </p>
+          )}
+        </div>
+
+        <div>
+          <p className="mb-2 text-sm font-medium text-text">2. Where was the camera?</p>
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="Camera angle">
+            {CAMERA_VIEWS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => setCameraView(v.id)}
+                aria-pressed={cameraView === v.id}
+                className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-2.5 text-xs font-medium transition-colors focus-ring ${
+                  cameraView === v.id
+                    ? "border-lime bg-lime/10 text-lime"
+                    : "border-line bg-panel-2 text-muted hover:border-lime/60 hover:text-text"
+                }`}
+              >
+                <ViewDiagram view={v.id} />
+                {v.label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-faint">{view.hint}</p>
+        </div>
       </div>
-      {STROKE_TYPES.find((s) => s.id === strokeType)?.pros.length ? (
-        <p className="mt-3 text-xs text-faint">
-          Compared against{" "}
-          <span className="text-muted">
-            {STROKE_TYPES.find((s) => s.id === strokeType)!.pros.join(", ")}
-          </span>
-          .
-        </p>
-      ) : null}
-    </div>
+    </Card>
   );
 
   return (
@@ -323,6 +361,8 @@ export default function UploadPage() {
         title="Footage Upload Center"
         subtitle="Pick a clip, trim it to the swing, and get a technique breakdown."
       />
+
+      {(step === "idle" || step === "error" || step === "configure") && settings}
 
       {/* ------------------------------------------------------- step 1 */}
       {step === "idle" || step === "error" ? (
@@ -432,7 +472,6 @@ export default function UploadPage() {
             <SectionTitle title="Trim to the swing" hint={file.name} />
             <VideoTrimmer file={file} onConfirm={(s, e) => void analyse(s, e)} onCancel={reset} />
           </Card>
-          <Card>{strokePicker}</Card>
         </div>
       )}
 
@@ -481,7 +520,7 @@ export default function UploadPage() {
           />
           <ul className="grid gap-3 sm:grid-cols-2">
             {[
-              "Film from the side, not head-on down the court.",
+              "Side view is the best all-rounder. Front and behind work too; just pick the matching angle above.",
               "Get your whole body in frame, head to feet.",
               "Daylight or a well-lit indoor court. Dusk loses the racquet.",
               "One or two clean swings beats a full rally.",
@@ -567,5 +606,20 @@ export default function UploadPage() {
         />
       )}
     </div>
+  );
+}
+
+/** Top-down sketch: the net at the top, the player (lime) facing it, and where the camera stood. */
+function ViewDiagram({ view }: { view: CameraView }) {
+  const camera = { side: { x: 9, y: 25 }, front: { x: 30, y: 10.5 }, back: { x: 30, y: 38 } }[view];
+  return (
+    <svg viewBox="0 0 60 46" className="h-12 w-16" aria-hidden="true">
+      <line x1="6" y1="4" x2="54" y2="4" stroke="currentColor" strokeOpacity="0.55" strokeWidth="2" strokeDasharray="3 2.5" />
+      <line x1={camera.x} y1={camera.y} x2="30" y2="25" stroke="currentColor" strokeOpacity="0.5" strokeWidth="1.2" strokeDasharray="2 2" />
+      <circle cx="30" cy="25" r="5.5" fill="#C3FF00" />
+      <path d="M30 16 L26.5 20 H33.5 Z" fill="#C3FF00" />
+      <rect x={camera.x - 6} y={camera.y - 4.5} width="12" height="9" rx="2" fill="currentColor" />
+      <circle cx={camera.x} cy={camera.y} r="2.4" fill="var(--color-panel)" />
+    </svg>
   );
 }

@@ -12,7 +12,7 @@ import type {
   StreakSummary,
   StrokeKey,
 } from "./types";
-import { LEVELS, PHASES, STROKE_TYPES } from "./types";
+import { CAMERA_VIEWS, LEVELS, PHASES, STROKE_TYPES } from "./types";
 import { tidyAnalysisText } from "./text";
 import { dayKey, startOfDay } from "./format";
 
@@ -329,6 +329,7 @@ function cleanAnalysis(value: unknown): Analysis | null {
       .slice(0, 6),
     source: a.source === "ai" ? "ai" : "demo",
     strokeType: STROKE_TYPES.find((t) => t.id === a.strokeType)?.id,
+    cameraView: CAMERA_VIEWS.find((v) => v.id === a.cameraView)?.id,
     phases,
     proComparisons: (Array.isArray(a.proComparisons) ? a.proComparisons : [])
       .map(obj)

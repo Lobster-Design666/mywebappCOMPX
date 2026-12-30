@@ -3,9 +3,10 @@ import { bandFor, buildDemoAnalysis } from "@/lib/demo-engine";
 import { GeminiError, geminiJson, geminiKey, type Part } from "@/lib/gemini";
 import { rateLimit, refund, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
 import { tidyAnalysisText } from "@/lib/text";
-import { LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
+import { CAMERA_VIEWS, LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
 import type {
   Analysis,
+  CameraView,
   PhaseNote,
   ProComparison,
   StrokeKey,
@@ -160,8 +161,9 @@ function spacingNote(gapSec: number | null): string {
     : `The frames are about ${gap} apart, so a fast swing may fall between two of them. Treat them as separate moments and do not assume what happened between frames.`;
 }
 
-function systemPrompt(level: string, strokeType: StrokeType, gapSec: number | null) {
+function systemPrompt(level: string, strokeType: StrokeType, cameraView: CameraView, gapSec: number | null) {
   const meta = STROKE_TYPES.find((s) => s.id === strokeType) ?? STROKE_TYPES[0];
+  const view = CAMERA_VIEWS.find((v) => v.id === cameraView) ?? CAMERA_VIEWS[0];
   const pros = meta.pros.length
     ? [
         "",
@@ -174,6 +176,9 @@ function systemPrompt(level: string, strokeType: StrokeType, gapSec: number | nu
     "You are CompX, a tennis technique analyst. You are given still frames sampled in order from a single video of one player hitting.",
     `The player says this clip shows their ${meta.label.toLowerCase()}. Focus your analysis there.`,
     `The player describes their level as: ${level}. Calibrate scores against that level, not against tour professionals.`,
+    "",
+    `Camera angle: ${view.label.toLowerCase()}. ${view.guidance}`,
+    "Lean on what this angle shows well. When something can't be judged from this angle, say so briefly (and suggest which angle would show it) instead of guessing, and don't lower a score just because the angle hides it.",
     "",
     "Break the swing into four phases — preparation, backswing, contact, follow-through — and for each say what the frames show and the single most useful adjustment. If a phase looks good, say so and leave its fix as an empty string.",
     "The frames are labelled in time order with their position in the clip. For each phase, give the number of the frame that best shows it in frameIndex.",
@@ -210,6 +215,7 @@ export async function POST(request: Request) {
     thumbnail?: string | null;
     level?: string;
     strokeType?: StrokeType;
+    cameraView?: CameraView;
     clipStartSec?: number;
     clipEndSec?: number;
   };
@@ -233,6 +239,7 @@ export async function POST(request: Request) {
   const level = LEVELS.find((l) => l === body.level) ?? "Intermediate";
   const strokeType: StrokeType =
     STROKE_TYPES.find((s) => s.id === body.strokeType)?.id ?? "forehand";
+  const cameraView: CameraView = CAMERA_VIEWS.find((v) => v.id === body.cameraView)?.id ?? "side";
   const clipStartSec = Number(body.clipStartSec) || 0;
   const clipEndSec = Number(body.clipEndSec) || durationSec;
   const frames = Array.isArray(body.frames)
@@ -254,15 +261,18 @@ export async function POST(request: Request) {
     times && times.length > 1 ? (times[times.length - 1] - times[0]) / (times.length - 1) : null;
 
   const demo = () =>
-    tidyAnalysisText(buildDemoAnalysis({
-      fileName,
-      fileSizeBytes,
-      durationSec,
-      thumbnail,
-      strokeType,
-      clipStartSec,
-      clipEndSec,
-    }));
+    tidyAnalysisText({
+      ...buildDemoAnalysis({
+        fileName,
+        fileSizeBytes,
+        durationSec,
+        thumbnail,
+        strokeType,
+        clipStartSec,
+        clipEndSec,
+      }),
+      cameraView,
+    });
 
   if (!geminiKey()) {
     return NextResponse.json({
@@ -299,7 +309,7 @@ export async function POST(request: Request) {
     });
 
     const raw = await geminiJson({
-      system: systemPrompt(level, strokeType, gapSec),
+      system: systemPrompt(level, strokeType, cameraView, gapSec),
       parts,
       schema: SCHEMA,
       maxOutputTokens: 8192,
@@ -387,6 +397,7 @@ export async function POST(request: Request) {
         : [],
       source: "ai",
       strokeType,
+      cameraView,
       phases,
       proComparisons,
       clipStartSec,

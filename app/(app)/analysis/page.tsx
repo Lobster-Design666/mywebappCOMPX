@@ -30,7 +30,7 @@ import { SwingPlayer, type SwingPlayerHandle } from "@/components/swing-player";
 import { useStore } from "@/lib/storage";
 import { formatDuration, relativeDay } from "@/lib/format";
 import { BRAND } from "@/lib/viz";
-import { STROKE_TYPES } from "@/lib/types";
+import { CAMERA_VIEWS, STROKE_TYPES } from "@/lib/types";
 import type { Analysis } from "@/lib/types";
 
 const PHASE_TONE = {
@@ -81,6 +81,7 @@ function AnalysisView() {
   const scored = analysis.strokes.filter((s) => s.score > 0);
   const weakest = [...(scored.length ? scored : analysis.strokes)].sort((a, b) => a.score - b.score)[0];
   const strokeMeta = STROKE_TYPES.find((s) => s.id === analysis.strokeType);
+  const viewMeta = CAMERA_VIEWS.find((v) => v.id === analysis.cameraView);
 
   return (
     <div className="mx-auto max-w-6xl px-5 pt-7 sm:px-8">
@@ -123,6 +124,7 @@ function AnalysisView() {
                   {analysis.source === "ai" ? "AI analysed" : "Demo report"}
                 </Pill>
                 {strokeMeta && <Pill tone="lime">{strokeMeta.label}</Pill>}
+                {viewMeta && <Pill tone="muted">{viewMeta.label}</Pill>}
                 {typeof analysis.clipStartSec === "number" &&
                   typeof analysis.clipEndSec === "number" &&
                   analysis.clipEndSec > analysis.clipStartSec && (

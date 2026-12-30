@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { GeminiError, geminiKey, geminiStream } from "@/lib/gemini";
 import { rateLimit, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
-import { LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
+import { CAMERA_VIEWS, LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
 import type { Analysis, ChatMessage, StrokeKey } from "@/lib/types";
 import type { HistoryPoint } from "@/lib/coach";
 
@@ -64,6 +64,7 @@ function sanitizeAnalysis(raw: unknown): Analysis | null {
     }),
     source: a.source === "ai" ? "ai" : "demo",
     strokeType: STROKE_TYPES.find((s) => s.id === a.strokeType)?.id,
+    cameraView: CAMERA_VIEWS.find((v) => v.id === a.cameraView)?.id,
     phases: list(a.phases, 4).flatMap((p) => {
       const r = (p ?? {}) as Record<string, unknown>;
       const phase = PHASES.find((ph) => ph.key === r.key);
@@ -120,12 +121,13 @@ function analysisContext(analysis: Analysis | null, olderReport: boolean, histor
     return "The player has not analysed any footage yet. If they ask about their own technique, tell them to upload a clip first, then answer the general question as best you can.";
   }
   const stroke = strokeName(analysis.strokeType);
+  const view = CAMERA_VIEWS.find((v) => v.id === analysis.cameraView)?.label.toLowerCase();
   const phases = analysis.phases ?? [];
   const pros = analysis.proComparisons ?? [];
   return [
     `${olderReport ? "The report the player has open — an older one, not their latest" : "Their most recent analysis"} (${analysis.fileName}, uploaded ${new Date(
       analysis.createdAt,
-    ).toDateString()}${stroke ? `, a ${stroke} clip` : ""}) scored ${analysis.overall}/100 overall.`,
+    ).toDateString()}${stroke ? `, a ${stroke} clip` : ""}${view ? ` filmed from a ${view === "behind" ? "view behind the player" : view}` : ""}) scored ${analysis.overall}/100 overall.`,
     olderReport ? "Talk about this report. If they ask about recent form, use the session history below." : "",
     "",
     "Per-stroke results:",

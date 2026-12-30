@@ -37,6 +37,42 @@ export const STROKE_TYPES: StrokeTypeMeta[] = [
   { id: "rally", label: "General rally", short: "Rally", pros: [] },
 ];
 
+/** Where the camera was when the clip was filmed. */
+export type CameraView = "side" | "front" | "back";
+
+export interface CameraViewMeta {
+  id: CameraView;
+  label: string;
+  /** Shown under the picker so players know what each angle is good for. */
+  hint: string;
+  /** Told to the model: what this angle shows well and what it hides. */
+  guidance: string;
+}
+
+export const CAMERA_VIEWS: CameraViewMeta[] = [
+  {
+    id: "side",
+    label: "Side view",
+    hint: "Best all-round: contact point, swing path and weight transfer.",
+    guidance:
+      "The camera is side-on to the player. This angle shows contact point (in front of or beside the body), swing path low-to-high, racquet drop, knee bend, posture and forward weight transfer well. It hides shoulder and hip rotation depth and the direction the ball leaves.",
+  },
+  {
+    id: "front",
+    label: "Front view",
+    hint: "Facing you: shoulder turn, racquet face and balance.",
+    guidance:
+      "The camera faces the player from in front (across the net or facing them). This angle shows unit turn and shoulder rotation, racquet face at contact, head stillness, width of stance and left-right balance well. It hides contact point depth (how far in front) and the low-to-high swing path.",
+  },
+  {
+    id: "back",
+    label: "Behind",
+    hint: "From behind: footwork, recovery and serve toss.",
+    guidance:
+      "The camera is behind the player, looking the way they hit. This angle shows footwork, split step, spacing to the ball, recovery steps, swing direction toward the target and (for serves) toss placement and trunk alignment well. It hides the racquet face and contact point, which the body often blocks.",
+  },
+];
+
 /** The four phases every swing is broken into. */
 export type PhaseKey = "preparation" | "backswing" | "contact" | "follow-through";
 
@@ -88,6 +124,8 @@ export interface Analysis {
   source: "ai" | "demo";
   /** Which stroke the player said the clip shows. */
   strokeType?: StrokeType;
+  /** Where the camera was. Older reports don't have it. */
+  cameraView?: CameraView;
   /** Phase-by-phase swing breakdown. */
   phases?: PhaseNote[];
   /** How the swing differs from named professionals. */
