@@ -5,15 +5,14 @@
  * calls this app makes are small, and it keeps the dependency list to just
  * Next and React.
  *
- * The free tier is rate limited, so both helpers surface a distinguishable
- * error on 429 and the routes fall back to the demo engine rather than
- * failing the request.
+ * The free tier is rate limited and often overloaded, so both helpers race
+ * several free models and surface a distinguishable error when all are busy.
  */
 
 const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models";
 
 /**
- * Tried in order; the first that isn't a 404 wins. All are free-tier and
+ * Raced in this order (see `race`); the first good answer wins. All are free-tier and
  * vision-capable. The Gemini 1.x/2.x flash models are NOT listed: Google has
  * retired them for new API keys, and they now 404 with "no longer available to
  * new users". Override with GEMINI_MODEL if you want to pin a specific one.
@@ -23,6 +22,9 @@ const MODELS = [
   "gemini-flash-latest",
   "gemini-3.5-flash",
   "gemini-3.6-flash",
+  // Lighter and far less contended on the free tier: the safety net when the
+  // full Flash models are overloaded.
+  "gemini-flash-lite-latest",
 ].filter((m): m is string => Boolean(m));
 
 export class GeminiError extends Error {
@@ -68,12 +70,12 @@ function extractText(payload: GeminiResponse): string {
 }
 
 /**
- * How long one model gets to answer before we move on to the next. A model
- * under heavy load can sit on a request for minutes; without a cap, one slow
- * model would hold the whole analysis hostage while faster ones sat idle.
- * Two attempts fit inside the client's 2-minute limit.
+ * A model that hasn't answered within this long gets company: the next model
+ * starts alongside it and whichever answers first wins. On the free tier a
+ * model can sit on a request for a minute or more while another would answer
+ * in ten seconds, so waiting on them one at a time wastes most of the budget.
  */
-const MODEL_TIMEOUT_MS = 50_000;
+const STAGGER_MS = 12_000;
 
 async function callModel(
   model: string,
@@ -81,10 +83,13 @@ async function callModel(
   key: string,
   stream: boolean,
   timeoutMs: number,
+  cancel: AbortSignal,
 ): Promise<Response> {
   const method = stream ? "streamGenerateContent?alt=sse&" : "generateContent?";
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
+  const onCancel = () => abort.abort();
+  cancel.addEventListener("abort", onCancel);
   try {
     const response = await fetch(`${ENDPOINT}/${model}:${method}key=${encodeURIComponent(key)}`, {
       method: "POST",
@@ -94,15 +99,18 @@ async function callModel(
     });
     if (stream) {
       // The first bytes are in, so the model is answering; let the stream run.
+      // (The cancel signal stays attached: losing racers are cut off through it.)
       clearTimeout(timer);
       return response;
     }
     // Read the whole reply under the same deadline, then hand back a plain copy.
     const text = await response.text();
     clearTimeout(timer);
+    cancel.removeEventListener("abort", onCancel);
     return new Response(text, { status: response.status, headers: response.headers });
   } catch (error) {
     clearTimeout(timer);
+    cancel.removeEventListener("abort", onCancel);
     throw error;
   }
 }
@@ -129,9 +137,84 @@ interface Attempt {
   /** 429/503/timeout: worth another go later. */
   busy: boolean;
   timedOut: boolean;
+  /** 404: this model isn't offered to the key; skip it on a retry. */
+  retired?: boolean;
 }
 
-async function onePass(
+type Outcome =
+  | { ok: Response }
+  | { attempt: Attempt; error: GeminiError; fatal: boolean };
+
+/** Drops the thinking setting, for models that don't accept it. */
+function withoutThinking(body: unknown): unknown {
+  const b = body as { generationConfig?: Record<string, unknown> };
+  if (!b.generationConfig?.thinkingConfig) return null;
+  const { thinkingConfig: _drop, ...rest } = b.generationConfig;
+  void _drop;
+  return { ...b, generationConfig: rest };
+}
+
+/** One model, one request (plus a retry without thinking if it rejects that). */
+async function tryModel(
+  model: string,
+  body: unknown,
+  key: string,
+  stream: boolean,
+  deadline: number,
+  cancel: AbortSignal,
+): Promise<Outcome> {
+  const began = Date.now();
+  const timeoutMs = deadline - began;
+  let response: Response;
+  try {
+    response = await callModel(model, body, key, stream, timeoutMs, cancel);
+  } catch (networkError) {
+    const aborted = networkError instanceof Error && networkError.name === "AbortError";
+    const timedOut = aborted && !cancel.aborted;
+    if (!cancel.aborted) {
+      console.warn(`[gemini] ${model} ${timedOut ? "timed out" : "network error"} after ${Date.now() - began}ms`);
+    }
+    return {
+      attempt: { model, busy: timedOut, timedOut },
+      error: new GeminiError(
+        timedOut
+          ? `${model} gave no answer within ${Math.round(timeoutMs / 1000)}s`
+          : `Network error reaching ${model}: ${networkError instanceof Error ? networkError.message : "unknown"}`,
+        timedOut ? TIMED_OUT : 0,
+      ),
+      fatal: false,
+    };
+  }
+
+  console.info(`[gemini] ${model} -> ${response.status} in ${Date.now() - began}ms`);
+  if (response.ok) return { ok: response };
+
+  const detail = await response.text().catch(() => "");
+  const plain = response.status === 400 && /thinking/i.test(detail) ? withoutThinking(body) : null;
+  if (plain) {
+    console.info(`[gemini] ${model} rejected the thinking setting; retrying without it`);
+    return tryModel(model, plain, key, stream, deadline, cancel);
+  }
+  if (RETRY_NEXT.has(response.status)) {
+    return {
+      attempt: { model, busy: response.status !== 404, timedOut: false, retired: response.status === 404 },
+      error: new GeminiError(`${model} -> ${response.status}: ${detail.slice(0, 120)}`, response.status, response.status === 429),
+      fatal: false,
+    };
+  }
+  return {
+    attempt: { model, busy: false, timedOut: false },
+    error: new GeminiError(`Gemini ${response.status}: ${detail.slice(0, 200)}`, response.status),
+    fatal: true,
+  };
+}
+
+/**
+ * Starts the first model, adds the next one every STAGGER_MS while nobody has
+ * answered (or straight away when one refuses), and returns the first good
+ * response. Everything still running is cancelled once there's a winner.
+ */
+function race(
   models: string[],
   body: unknown,
   key: string,
@@ -139,59 +222,66 @@ async function onePass(
   deadline: number,
   attempts: Attempt[],
 ): Promise<{ response: Response | null; lastError: GeminiError | null }> {
-  let lastError: GeminiError | null = null;
+  return new Promise((resolve, reject) => {
+    const inFlight = new Set<AbortController>();
+    let next = 0;
+    let settled = false;
+    let lastError: GeminiError | null = null;
+    let stagger: ReturnType<typeof setTimeout> | undefined;
 
-  for (const model of models) {
-    const remaining = deadline - Date.now();
-    if (remaining < MIN_ATTEMPT_MS) break;
-    const timeoutMs = Math.min(MODEL_TIMEOUT_MS, remaining);
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(stagger);
+      for (const c of inFlight) c.abort(); // the winner has already left this set
+      fn();
+    };
 
-    let response: Response;
-    const began = Date.now();
-    try {
-      response = await callModel(model, body, key, stream, timeoutMs);
-    } catch (networkError) {
-      const timedOut = networkError instanceof Error && networkError.name === "AbortError";
-      console.warn(`[gemini] ${model} ${timedOut ? "timed out" : "network error"} after ${Date.now() - began}ms`);
-      attempts.push({ model, busy: timedOut, timedOut });
-      lastError = new GeminiError(
-        timedOut
-          ? `${model} gave no answer within ${Math.round(timeoutMs / 1000)}s`
-          : `Network error reaching ${model}: ${networkError instanceof Error ? networkError.message : "unknown"}`,
-        timedOut ? TIMED_OUT : 0,
-      );
-      continue;
-    }
+    const launch = () => {
+      clearTimeout(stagger);
+      if (settled) return;
+      if (next >= models.length || deadline - Date.now() < MIN_ATTEMPT_MS) {
+        if (inFlight.size === 0) settle(() => resolve({ response: null, lastError }));
+        return;
+      }
+      const model = models[next++];
+      const cancel = new AbortController();
+      inFlight.add(cancel);
+      stagger = setTimeout(launch, STAGGER_MS);
+      void tryModel(model, body, key, stream, deadline, cancel.signal).then((outcome) => {
+        inFlight.delete(cancel);
+        if (settled) {
+          // A loser that got through anyway: release its stream.
+          if ("ok" in outcome) void outcome.ok.body?.cancel().catch(() => {});
+          return;
+        }
+        if ("ok" in outcome) {
+          settle(() => resolve({ response: outcome.ok, lastError: null }));
+          return;
+        }
+        attempts.push(outcome.attempt);
+        lastError = outcome.error;
+        if (outcome.fatal) {
+          settle(() => reject(outcome.error));
+          return;
+        }
+        launch(); // a refusal hands over to the next model at once
+      });
+    };
 
-    console.info(`[gemini] ${model} -> ${response.status} in ${Date.now() - began}ms`);
-    if (response.ok) return { response, lastError: null };
-
-    const detail = await response.text().catch(() => "");
-    if (RETRY_NEXT.has(response.status)) {
-      attempts.push({ model, busy: response.status !== 404, timedOut: false });
-      lastError = new GeminiError(
-        `${model} -> ${response.status}: ${detail.slice(0, 120)}`,
-        response.status,
-        response.status === 429,
-      );
-      continue;
-    }
-
-    throw new GeminiError(`Gemini ${response.status}: ${detail.slice(0, 200)}`, response.status);
-  }
-
-  return { response: null, lastError };
+    launch();
+  });
 }
 
 /**
- * Walks the model list until one answers.
+ * Races the model list until one answers.
  *
  * On the free tier a model being momentarily unavailable is routine, so 404
  * (retired for this key), 503 (high demand), 429 (rate limited) and timeouts
- * all fall through to the next candidate. Anything else is a real error and
- * stops the walk immediately. With `retryWhenBusy`, if every model was busy,
- * it waits briefly and tries again: models that refused quickly first (they
- * tend to recover), the one that hung last.
+ * all hand over to the next candidate. Anything else is a real error and stops
+ * everything. With `retryWhenBusy`, if every model was busy, it waits briefly
+ * and races once more: models that refused quickly first (they tend to
+ * recover), the ones that hung last.
  */
 async function withModel(
   body: unknown,
@@ -202,23 +292,25 @@ async function withModel(
   const deadline = Date.now() + TOTAL_BUDGET_MS;
   const attempts: Attempt[] = [];
 
-  const first = await onePass(MODELS, body, key, stream, deadline, attempts);
+  const first = await race(MODELS, body, key, stream, deadline, attempts);
   if (first.response) return first.response;
 
-  const allBusy = attempts.length > 0 && attempts.every((a) => a.busy);
+  // Retired models (404) don't count against "everything was just busy".
+  const allBusy = attempts.every((a) => a.busy || a.retired);
+  const busyModels = attempts.filter((a) => a.busy);
   if (
     retryWhenBusy &&
     allBusy &&
+    busyModels.length > 0 &&
     deadline - Date.now() > BUSY_RETRY_DELAY_MS + MIN_ATTEMPT_MS
   ) {
     console.info(`[gemini] every model busy; retrying in ${BUSY_RETRY_DELAY_MS / 1000}s`);
     await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_DELAY_MS));
-    const busyModels = attempts.filter((a) => a.busy);
     const order = [
       ...busyModels.filter((a) => !a.timedOut).map((a) => a.model),
       ...busyModels.filter((a) => a.timedOut).map((a) => a.model),
     ];
-    const second = await onePass(order, body, key, stream, deadline, attempts);
+    const second = await race(order, body, key, stream, deadline, attempts);
     if (second.response) return second.response;
     throw second.lastError ?? first.lastError ?? new GeminiError("Every Gemini model is busy", 503);
   }
@@ -245,6 +337,8 @@ export async function geminiJson(options: {
         responseSchema: options.schema,
         maxOutputTokens: options.maxOutputTokens ?? 4096,
         temperature: 0.4,
+        // Long deliberation is the slowest part and adds little to scoring a swing.
+        thinkingConfig: { thinkingLevel: "low" },
       },
     },
     key,
@@ -275,6 +369,7 @@ export async function geminiStream(options: {
       generationConfig: {
         maxOutputTokens: options.maxOutputTokens ?? 2048,
         temperature: 0.7,
+        thinkingConfig: { thinkingLevel: "low" },
       },
     },
     key,
