@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ButtonLink, Card, Pill } from "@/components/ui";
 import { CourtHero } from "@/components/court-hero";
+import { InstallCta } from "@/components/install-tip";
 import {
   IconArrowRight,
   IconBolt,
@@ -114,6 +115,8 @@ export default function LandingPage() {
                 ),
               )}
             </ul>
+
+            <InstallCta className="mt-8 lg:hidden" />
           </div>
 
           <div className="animate-rise rounded-2xl border border-line bg-panel p-2.5 shadow-2xl lg:p-3">
