@@ -28,6 +28,8 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
    *  once the in-flight seek reports back. */
   const pendingSeek = useRef<number | null>(null);
   const seekInFlight = useRef(false);
+  /** Where the current drag last put the playhead, for the exact seek on release. */
+  const dragTarget = useRef<number | null>(null);
   const seekWatchdog = useRef<number | null>(null);
   /** Suppresses the auto-stop check while we rewind, so the rAF loop cannot
    *  immediately re-pause playback that has just been restarted. */
@@ -89,7 +91,12 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
     }, 1200);
 
     try {
-      video.currentTime = target;
+      // While a handle is being dragged, jump to the nearest keyframe where the
+      // browser offers it (Safari): phone recordings take a long time to seek
+      // exactly, so exact seeks lag far behind the finger. Letting go issues an
+      // exact seek (see the pointerup handler).
+      if (dragging.current !== null && typeof video.fastSeek === "function") video.fastSeek(target);
+      else video.currentTime = target;
     } catch {
       seekInFlight.current = false;
     }
@@ -153,15 +160,19 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
     pendingSeek.current = s;
     flushSeek();
 
-    // iPhone Safari loads a just-recorded clip's metadata but won't decode or
-    // paint any frame until it has played once, so the preview stays black.
-    // A muted play-then-pause wakes the decoder (muted inline play is allowed).
-    if (video.readyState < 2) {
-      video
-        .play()
-        .then(() => video.pause())
-        .catch(() => {});
-    }
+    // iPhone Safari won't decode or paint frames of a just-recorded clip until it
+    // has played once: the preview stays black, and later seeks while paused don't
+    // repaint either, so scrubbing shows a stale frame. A muted play-then-pause
+    // wakes the decoder (muted inline play is allowed); harmless elsewhere.
+    video
+      .play()
+      .then(() => {
+        video.pause();
+        // Playing nudged the position; put it back on the in-point.
+        pendingSeek.current = s;
+        flushSeek();
+      })
+      .catch(() => {});
   }, [flushSeek]);
 
   useEffect(() => {
@@ -262,16 +273,19 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
     (handle: Handle, time: number) => {
       if (handle === "start") {
         const next = Math.max(0, Math.min(time, end - MIN_SPAN));
+        dragTarget.current = next;
         setStart(next);
         setPlayhead(next);
         requestSeek(next);
       } else if (handle === "end") {
         const next = Math.min(duration, Math.max(time, start + MIN_SPAN));
+        dragTarget.current = next;
         setEnd(next);
         setPlayhead(next);
         requestSeek(next);
       } else {
         const next = Math.max(0, Math.min(duration, time));
+        dragTarget.current = next;
         setPlayhead(next);
         requestSeek(next);
       }
@@ -289,7 +303,14 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
       applyDrag(dragging.current, ratioFromEvent(e.clientX) * duration);
     };
     const up = () => {
+      if (dragging.current === null) return;
       dragging.current = null;
+      // Land exactly where the finger stopped (the drag may have used keyframe seeks).
+      if (dragTarget.current !== null) {
+        pendingSeek.current = dragTarget.current;
+        dragTarget.current = null;
+        flushSeek();
+      }
     };
     window.addEventListener("pointermove", move, { passive: false });
     window.addEventListener("pointerup", up);
@@ -299,7 +320,7 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
     };
-  }, [applyDrag, duration, ratioFromEvent]);
+  }, [applyDrag, duration, flushSeek, ratioFromEvent]);
 
   /**
    * Returns the playhead to the in-point. Some containers (notably anything
@@ -400,9 +421,14 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
     // Rewind to the in-point whenever we're outside the selection, and wait for
     // the seek to land before calling play() — playing mid-seek, or playing
     // while still parked past the out-point, is what made it appear stuck.
-    if (video.currentTime < start - 0.05 || video.currentTime >= end - 0.05) {
+    if (playhead < start - 0.05 || playhead >= end - 0.05) {
       stopping.current = true;
       await rewind();
+    } else if (video.seeking || Math.abs(video.currentTime - playhead) > 0.1) {
+      // A slow seek (phone recordings) may still be on its way to where the
+      // playhead was dragged; playing now would start from the old spot.
+      stopping.current = true;
+      await seekAndSettle(playhead);
     }
 
     try {
