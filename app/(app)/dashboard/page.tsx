@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/app-shell";
 import { InstallTip } from "@/components/install-tip";
 import { BackupCard } from "@/components/backup-card";
 import { ProfileCard } from "@/components/profile-card";
+import { ProgressChart } from "@/components/progress-chart";
 import {
   ButtonLink,
   Card,
@@ -145,6 +146,8 @@ export default function DashboardPage() {
           Icon={IconSpark}
         />
       </div>
+
+      <ProgressChart analyses={analyses} />
 
       {/* ------------------------------------------------------- content */}
       <div className="mt-6 grid gap-5 lg:grid-cols-[1.5fr_1fr] lg:items-start">
