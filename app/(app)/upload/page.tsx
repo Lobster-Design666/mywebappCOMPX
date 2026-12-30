@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/app-shell";
 import { VideoTrimmer } from "@/components/video-trimmer";
@@ -16,7 +16,8 @@ import {
   IconVideo,
 } from "@/components/icons";
 import { extractFrames, type FrameResult } from "@/lib/frames";
-import { saveVideo } from "@/lib/video-store";
+import { deleteVideo, saveVideo } from "@/lib/video-store";
+import { UndoToast } from "@/components/undo-toast";
 import { SegmentLoop } from "@/components/segment-loop";
 import { useStore } from "@/lib/storage";
 import { formatBytes, formatDuration, relativeDay } from "@/lib/format";
@@ -73,7 +74,7 @@ type Step = "idle" | "configure" | "working" | "error";
 
 export default function UploadPage() {
   const router = useRouter();
-  const { store, addAnalysis, removeAnalysis } = useStore();
+  const { store, addAnalysis, removeAnalysis, restoreAnalysis } = useStore();
   const inputRef = useRef<HTMLInputElement | null>(null);
   /** Same as inputRef but with `capture`, so phones open the camera straight away. */
   const cameraRef = useRef<HTMLInputElement | null>(null);
@@ -87,6 +88,9 @@ export default function UploadPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
+  /** A report deleted in the last few seconds, which can still be undone. */
+  const [deleted, setDeleted] = useState<Analysis | null>(null);
+  const deletedRef = useRef<Analysis | null>(null);
   /** The part of the clip being analysed, looped on the waiting screen. */
   const [segment, setSegment] = useState<{ start: number; end: number } | null>(null);
   /** The last extraction, kept so "Try again" can resend it without re-reading the video. */
@@ -237,6 +241,36 @@ export default function UploadPage() {
     }
   }
 
+  /* ------------------------------------------------------- undoable delete */
+
+  // The video is kept until the undo window closes, so undo restores it too.
+  function finalizeDelete() {
+    if (deletedRef.current) void deleteVideo(deletedRef.current.id);
+    deletedRef.current = null;
+    setDeleted(null);
+  }
+
+  function remove(id: string) {
+    finalizeDelete(); // only the latest deletion is undoable
+    const removed = removeAnalysis(id, { keepVideo: true });
+    deletedRef.current = removed;
+    setDeleted(removed);
+  }
+
+  function undoDelete() {
+    if (deletedRef.current) restoreAnalysis(deletedRef.current);
+    deletedRef.current = null;
+    setDeleted(null);
+  }
+
+  // Leaving the page closes the undo window.
+  useEffect(
+    () => () => {
+      if (deletedRef.current) void deleteVideo(deletedRef.current.id);
+    },
+    [],
+  );
+
   function reset() {
     lastRun.current = null;
     setRetryable(false);
@@ -284,7 +318,7 @@ export default function UploadPage() {
   );
 
   return (
-    <div className="mx-auto max-w-5xl px-5 pt-7 sm:px-8">
+    <div className={`mx-auto max-w-5xl px-5 pt-7 sm:px-8 ${deleted ? "pb-24" : ""}`}>
       <PageHeader
         title="Footage Upload Center"
         subtitle="Pick a clip, trim it to the swing, and get a technique breakdown."
@@ -512,7 +546,7 @@ export default function UploadPage() {
                       variant="ghost"
                       size="sm"
                       aria-label={`Delete analysis of ${analysis.fileName}`}
-                      onClick={() => removeAnalysis(analysis.id)}
+                      onClick={() => remove(analysis.id)}
                     >
                       <IconTrash className="h-4 w-4" />
                     </Button>
@@ -522,6 +556,15 @@ export default function UploadPage() {
             </ul>
           )}
         </div>
+      )}
+
+      {deleted && (
+        <UndoToast
+          key={deleted.id}
+          message={`Deleted ${deleted.fileName}`}
+          onUndo={undoDelete}
+          onExpire={finalizeDelete}
+        />
       )}
     </div>
   );

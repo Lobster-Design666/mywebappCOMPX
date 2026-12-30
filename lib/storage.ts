@@ -121,10 +121,26 @@ export function useStore() {
     persist({ ...s, analyses: [analysis, ...s.analyses].slice(0, MAX_ANALYSES) });
   }, []);
 
-  const removeAnalysis = useCallback((id: string) => {
+  /**
+   * Removes a report and returns it. With `keepVideo`, its saved clip is left in
+   * place so an undo can bring both back; the caller deletes it later.
+   */
+  const removeAnalysis = useCallback((id: string, options?: { keepVideo?: boolean }): Analysis | null => {
     const s = getSnapshot();
+    const removed = s.analyses.find((a) => a.id === id) ?? null;
     persist({ ...s, analyses: s.analyses.filter((a) => a.id !== id) });
-    void deleteVideo(id);
+    if (!options?.keepVideo) void deleteVideo(id);
+    return removed;
+  }, []);
+
+  /** Puts a just-deleted report back in date order (the undo for removeAnalysis). */
+  const restoreAnalysis = useCallback((analysis: Analysis) => {
+    const s = getSnapshot();
+    if (s.analyses.some((a) => a.id === analysis.id)) return;
+    const analyses = [...s.analyses, analysis]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, MAX_ANALYSES);
+    persist({ ...s, analyses });
   }, []);
 
   const setChat = useCallback((chat: ChatMessage[]) => {
@@ -154,7 +170,7 @@ export function useStore() {
     });
   }, []);
 
-  return { store, saveProfile, addAnalysis, removeAnalysis, setChat, reset, restoreBackup };
+  return { store, saveProfile, addAnalysis, removeAnalysis, restoreAnalysis, setChat, reset, restoreBackup };
 }
 
 /* ----------------------------------------------------------- backup files */
