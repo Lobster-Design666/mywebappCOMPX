@@ -136,6 +136,15 @@ npm run start    # serve the production build
 npm run lint     # eslint
 ```
 
+## Installing on a phone
+
+CompX is an installable web app (`app/manifest.ts`, icons in `public/` and
+`app/apple-icon.png`). It opens full-screen from the home screen and starts on
+the dashboard. iPhones never prompt, so the dashboard shows Share → Add to
+Home Screen steps there (`components/install-tip.tsx`); Android Chrome gets an
+Install button. Note that an iPhone home-screen app has storage separate from
+Safari, so reports move across with Backup & restore.
+
 ## Deploying
 
 The Vercel project is connected to this GitHub repo: every push to `main`

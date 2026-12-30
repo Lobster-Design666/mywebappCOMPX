@@ -12,6 +12,9 @@ export const metadata: Metadata = {
   },
   description:
     "Upload a clip of your tennis strokes and get an instant, specific breakdown of what you do well and what to fix — free, no sign-up required.",
+  applicationName: "CompX",
+  // Full-screen, app-like launch when added to an iPhone home screen.
+  appleWebApp: { capable: true, title: "CompX", statusBarStyle: "black" },
 };
 
 export const viewport: Viewport = {

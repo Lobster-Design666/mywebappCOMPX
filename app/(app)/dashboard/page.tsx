@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import Link from "next/link";
 import { PageHeader } from "@/components/app-shell";
+import { InstallTip } from "@/components/install-tip";
 import { BackupCard } from "@/components/backup-card";
 import { ProfileCard } from "@/components/profile-card";
 import {
@@ -99,6 +100,8 @@ export default function DashboardPage() {
             : "Upload your first clip to start building a picture of your game."
         }
       />
+
+      <InstallTip />
 
       {/* --------------------------------------------------------- tiles */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
