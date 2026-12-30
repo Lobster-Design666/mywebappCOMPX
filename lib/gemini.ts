@@ -80,10 +80,11 @@ async function callModel(
   body: unknown,
   key: string,
   stream: boolean,
+  timeoutMs: number,
 ): Promise<Response> {
   const method = stream ? "streamGenerateContent?alt=sse&" : "generateContent?";
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), MODEL_TIMEOUT_MS);
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
   try {
     const response = await fetch(`${ENDPOINT}/${model}:${method}key=${encodeURIComponent(key)}`, {
       method: "POST",
@@ -106,31 +107,56 @@ async function callModel(
   }
 }
 
-/**
- * Walks the model list until one answers.
- *
- * On the free tier a model being momentarily unavailable is routine, so 404
- * (retired for this key), 503 (high demand) and 429 (rate limited) all fall
- * through to the next candidate instead of failing the request. Anything else
- * is a real error and stops the walk immediately.
- */
+/** Statuses that mean "try the next model" rather than "give up". */
 const RETRY_NEXT = new Set([404, 429, 503]);
 const TIMED_OUT = 504;
 
-async function withModel(body: unknown, key: string, stream: boolean): Promise<Response> {
+/**
+ * When every model was busy, the analysis waits this long and makes one more
+ * pass. Google's own 503 message says demand spikes are usually short-lived.
+ */
+const BUSY_RETRY_DELAY_MS = 8_000;
+/**
+ * Everything, retries included, has to finish inside this budget so the reply
+ * reaches the browser before its 2-minute limit gives up on the request.
+ */
+const TOTAL_BUDGET_MS = 105_000;
+/** Not worth starting a call with less time than this left. */
+const MIN_ATTEMPT_MS = 10_000;
+
+interface Attempt {
+  model: string;
+  /** 429/503/timeout: worth another go later. */
+  busy: boolean;
+  timedOut: boolean;
+}
+
+async function onePass(
+  models: string[],
+  body: unknown,
+  key: string,
+  stream: boolean,
+  deadline: number,
+  attempts: Attempt[],
+): Promise<{ response: Response | null; lastError: GeminiError | null }> {
   let lastError: GeminiError | null = null;
 
-  for (const model of MODELS) {
+  for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining < MIN_ATTEMPT_MS) break;
+    const timeoutMs = Math.min(MODEL_TIMEOUT_MS, remaining);
+
     let response: Response;
     const began = Date.now();
     try {
-      response = await callModel(model, body, key, stream);
+      response = await callModel(model, body, key, stream, timeoutMs);
     } catch (networkError) {
       const timedOut = networkError instanceof Error && networkError.name === "AbortError";
       console.warn(`[gemini] ${model} ${timedOut ? "timed out" : "network error"} after ${Date.now() - began}ms`);
+      attempts.push({ model, busy: timedOut, timedOut });
       lastError = new GeminiError(
         timedOut
-          ? `${model} gave no answer within ${MODEL_TIMEOUT_MS / 1000}s`
+          ? `${model} gave no answer within ${Math.round(timeoutMs / 1000)}s`
           : `Network error reaching ${model}: ${networkError instanceof Error ? networkError.message : "unknown"}`,
         timedOut ? TIMED_OUT : 0,
       );
@@ -138,10 +164,11 @@ async function withModel(body: unknown, key: string, stream: boolean): Promise<R
     }
 
     console.info(`[gemini] ${model} -> ${response.status} in ${Date.now() - began}ms`);
-    if (response.ok) return response;
+    if (response.ok) return { response, lastError: null };
 
     const detail = await response.text().catch(() => "");
     if (RETRY_NEXT.has(response.status)) {
+      attempts.push({ model, busy: response.status !== 404, timedOut: false });
       lastError = new GeminiError(
         `${model} -> ${response.status}: ${detail.slice(0, 120)}`,
         response.status,
@@ -153,9 +180,50 @@ async function withModel(body: unknown, key: string, stream: boolean): Promise<R
     throw new GeminiError(`Gemini ${response.status}: ${detail.slice(0, 200)}`, response.status);
   }
 
-  throw (
-    lastError ?? new GeminiError("No usable Gemini model for this API key", 404)
-  );
+  return { response: null, lastError };
+}
+
+/**
+ * Walks the model list until one answers.
+ *
+ * On the free tier a model being momentarily unavailable is routine, so 404
+ * (retired for this key), 503 (high demand), 429 (rate limited) and timeouts
+ * all fall through to the next candidate. Anything else is a real error and
+ * stops the walk immediately. With `retryWhenBusy`, if every model was busy,
+ * it waits briefly and tries again: models that refused quickly first (they
+ * tend to recover), the one that hung last.
+ */
+async function withModel(
+  body: unknown,
+  key: string,
+  stream: boolean,
+  retryWhenBusy = false,
+): Promise<Response> {
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  const attempts: Attempt[] = [];
+
+  const first = await onePass(MODELS, body, key, stream, deadline, attempts);
+  if (first.response) return first.response;
+
+  const allBusy = attempts.length > 0 && attempts.every((a) => a.busy);
+  if (
+    retryWhenBusy &&
+    allBusy &&
+    deadline - Date.now() > BUSY_RETRY_DELAY_MS + MIN_ATTEMPT_MS
+  ) {
+    console.info(`[gemini] every model busy; retrying in ${BUSY_RETRY_DELAY_MS / 1000}s`);
+    await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_DELAY_MS));
+    const busyModels = attempts.filter((a) => a.busy);
+    const order = [
+      ...busyModels.filter((a) => !a.timedOut).map((a) => a.model),
+      ...busyModels.filter((a) => a.timedOut).map((a) => a.model),
+    ];
+    const second = await onePass(order, body, key, stream, deadline, attempts);
+    if (second.response) return second.response;
+    throw second.lastError ?? first.lastError ?? new GeminiError("Every Gemini model is busy", 503);
+  }
+
+  throw first.lastError ?? new GeminiError("No usable Gemini model for this API key", 404);
 }
 
 /** Single-shot generation constrained to a JSON schema. */
@@ -181,6 +249,7 @@ export async function geminiJson(options: {
     },
     key,
     false,
+    true, // an analysis is worth one more pass when every model is busy
   );
 
   return extractText((await response.json()) as GeminiResponse);

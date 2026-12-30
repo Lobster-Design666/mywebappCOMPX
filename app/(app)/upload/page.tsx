@@ -158,6 +158,12 @@ export default function UploadPage() {
 
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), ANALYZE_TIMEOUT_MS);
+    // Normal is 15–40s. Past that the AI is overloaded and the server is retrying,
+    // so say so rather than leave a silent spinner.
+    const slowNotes = [
+      setTimeout(() => setStage("The AI is busier than usual — still working on it…"), 45_000),
+      setTimeout(() => setStage("Still trying — the AI service is overloaded right now…"), 80_000),
+    ];
 
     try {
       const response = await fetch("/api/analyze", {
@@ -227,6 +233,7 @@ export default function UploadPage() {
       );
     } finally {
       clearTimeout(timer);
+      slowNotes.forEach(clearTimeout);
     }
   }
 
