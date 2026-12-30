@@ -398,7 +398,7 @@ export async function extractFrames(
         ...empty,
         durationSec: duration,
         error:
-          "Only a couple of usable frames came out of that clip — it may be very dark or corrupted. " +
+          "Only a couple of usable frames came out of that clip. It may be very dark or corrupted. " +
           "Try a brighter, longer segment.",
       };
     }

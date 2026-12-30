@@ -13,6 +13,7 @@ import type {
   StrokeKey,
 } from "./types";
 import { LEVELS, PHASES, STROKE_TYPES } from "./types";
+import { tidyAnalysisText } from "./text";
 import { dayKey, startOfDay } from "./format";
 
 const KEY = "compx.store.v1";
@@ -308,7 +309,8 @@ function cleanAnalysis(value: unknown): Analysis | null {
         }))
     : undefined;
 
-  return {
+  // Older reports were written before em dashes were banned; tidy them on load.
+  return tidyAnalysisText<Analysis>({
     id: id.slice(0, 80),
     fileName: str(a.fileName).slice(0, 200) || "clip",
     fileSizeBytes: num(a.fileSizeBytes),
@@ -335,7 +337,7 @@ function cleanAnalysis(value: unknown): Analysis | null {
       .slice(0, 3),
     clipStartSec: typeof a.clipStartSec === "number" ? a.clipStartSec : undefined,
     clipEndSec: typeof a.clipEndSec === "number" ? a.clipEndSec : undefined,
-  };
+  });
 }
 
 export function computeStreak(analyses: Analysis[]): StreakSummary {

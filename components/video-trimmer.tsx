@@ -469,7 +469,7 @@ export function VideoTrimmer({ file, onConfirm, onCancel }: Props) {
           onClick={() => void togglePlay()}
           onError={() =>
             setError(
-              "Your browser cannot preview this file, but analysis uses a different code path — it may still work.",
+              "Your browser cannot preview this file, but analysis uses a different code path, so it may still work.",
             )
           }
           className="max-h-[46vh] w-full cursor-pointer bg-black object-contain"

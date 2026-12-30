@@ -110,7 +110,7 @@ export default function UploadPage() {
     if (picked.size > MAX_BYTES) {
       setStep("error");
       setMessage(
-        `That file is ${formatBytes(picked.size)}. Keep it under ${formatBytes(MAX_BYTES)} — a few seconds of swing is all that's needed.`,
+        `That file is ${formatBytes(picked.size)}. Keep it under ${formatBytes(MAX_BYTES)}. A few seconds of swing is all that's needed.`,
       );
       return;
     }
@@ -165,8 +165,8 @@ export default function UploadPage() {
     // Normal is 15–40s. Past that the AI is overloaded and the server is retrying,
     // so say so rather than leave a silent spinner.
     const slowNotes = [
-      setTimeout(() => setStage("The AI is busier than usual — still working on it…"), 45_000),
-      setTimeout(() => setStage("Still trying — the AI service is overloaded right now…"), 80_000),
+      setTimeout(() => setStage("The AI is busier than usual. Still working on it…"), 45_000),
+      setTimeout(() => setStage("Still trying. The AI service is overloaded right now…"), 80_000),
     ];
 
     try {
@@ -221,7 +221,7 @@ export default function UploadPage() {
       const error =
         rawError instanceof DOMException && rawError.name === "AbortError"
           ? new RetryableError(
-              "The analysis is taking far longer than usual, so it was stopped. Try again — this usually goes through on a second attempt.",
+              "The analysis is taking far longer than usual, so it was stopped. Try again. It usually goes through on a second attempt.",
             )
           : rawError;
       setStep("error");
@@ -416,7 +416,7 @@ export default function UploadPage() {
                     Try again
                   </Button>
                   <span className="text-xs text-faint">
-                    Resends the same {lastRun.current.result.frames.length} frames — no need to pick the clip again.
+                    Resends the same {lastRun.current.result.frames.length} frames, so there&rsquo;s no need to pick the clip again.
                   </span>
                 </div>
               )}
@@ -455,7 +455,7 @@ export default function UploadPage() {
               {stage}
             </h2>
             <p className="mt-1.5 max-w-md text-sm text-muted">
-              Frames are pulled from the clip on this device — the video itself is never uploaded.
+              Frames are pulled from the clip on this device. The video itself is never uploaded.
               Analysis usually takes 15–40 seconds.
             </p>
             <div className="mt-6 w-full max-w-sm">
@@ -485,7 +485,7 @@ export default function UploadPage() {
               "Get your whole body in frame, head to feet.",
               "Daylight or a well-lit indoor court. Dusk loses the racquet.",
               "One or two clean swings beats a full rally.",
-              "Recording on your phone? Hold it sideways and prop it up — a steady shot reads best.",
+              "Recording on your phone? Hold it sideways and prop it up. A steady shot reads best.",
             ].map((tip) => (
               <li key={tip} className="flex items-start gap-3 text-sm text-muted">
                 <IconCheck className="mt-0.5 h-4 w-4 shrink-0 text-mint" />

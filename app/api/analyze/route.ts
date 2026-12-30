@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { bandFor, buildDemoAnalysis } from "@/lib/demo-engine";
 import { GeminiError, geminiJson, geminiKey, type Part } from "@/lib/gemini";
 import { rateLimit, refund, tooManyRequests, waitPhrase } from "@/lib/rate-limit";
+import { tidyAnalysisText } from "@/lib/text";
 import { LEVELS, PHASES, STROKE_TYPES } from "@/lib/types";
 import type {
   Analysis,
@@ -185,6 +186,7 @@ function systemPrompt(level: string, strokeType: StrokeType, gapSec: number | nu
     "Be concrete and physical: reference body parts, timing and positions you can see — shoulder turn, contact point height, knee bend, racquet face, balance at the finish.",
     "Avoid generic advice that would fit any player. Write to the player as 'you'.",
     "Keep every sentence short enough to read on a phone.",
+    "Do not use em dashes (—) in any text. Use a comma or start a new sentence instead.",
     "",
     "For the strokes array: score the stroke named above from what you can see. Score the other three only if they genuinely appear in the frames; otherwise give them 0 and say the clip does not show them.",
   ].join("\n");
@@ -252,7 +254,7 @@ export async function POST(request: Request) {
     times && times.length > 1 ? (times[times.length - 1] - times[0]) / (times.length - 1) : null;
 
   const demo = () =>
-    buildDemoAnalysis({
+    tidyAnalysisText(buildDemoAnalysis({
       fileName,
       fileSizeBytes,
       durationSec,
@@ -260,13 +262,13 @@ export async function POST(request: Request) {
       strokeType,
       clipStartSec,
       clipEndSec,
-    });
+    }));
 
   if (!geminiKey()) {
     return NextResponse.json({
       analysis: demo(),
       notice:
-        "Running in demo mode — no GOOGLE_GENERATIVE_AI_API_KEY is configured, so this report is simulated rather than read from your footage.",
+        "Running in demo mode. No GOOGLE_GENERATIVE_AI_API_KEY is configured, so this report is simulated rather than read from your footage.",
     });
   }
 
@@ -391,7 +393,7 @@ export async function POST(request: Request) {
       clipEndSec,
     };
 
-    return NextResponse.json({ analysis });
+    return NextResponse.json({ analysis: tidyAnalysisText(analysis) });
   } catch (error) {
     // No fake report here: it would be saved to history and skew the trends.
     // The failure isn't the player's fault, so it doesn't count against their limit.
@@ -402,8 +404,8 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: busy
-          ? "The AI analyser is busy right now. Wait a minute and try again — this attempt didn't count toward your limit."
-          : "The analysis couldn't be completed this time. Try again — this attempt didn't count toward your limit.",
+          ? "The AI analyser is busy right now. Wait a minute and try again. This attempt didn't count toward your limit."
+          : "The analysis couldn't be completed this time. Try again. This attempt didn't count toward your limit.",
         retryable: true,
       },
       { status: busy ? 503 : 502 },

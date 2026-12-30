@@ -100,7 +100,7 @@ function AnalysisView() {
       {analysis.source === "demo" && (
         <div className="mb-6">
           <Notice tone="warn" icon={<IconAlert className="h-4 w-4" />}>
-            This report was generated in demo mode — the numbers are simulated, not read from your
+            This report was generated in demo mode. The numbers are simulated, not read from your
             footage. Set{" "}
             <code className="font-mono text-[12px]">GOOGLE_GENERATIVE_AI_API_KEY</code> and
             re-upload for a real analysis.
