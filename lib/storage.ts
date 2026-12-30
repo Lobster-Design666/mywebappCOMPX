@@ -30,14 +30,14 @@ function read(): StoreShape {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (!raw) return EMPTY;
-    const parsed = JSON.parse(raw) as StoreShape;
-    if (!parsed || typeof parsed !== "object") return EMPTY;
-    return {
-      version: 1,
-      profile: parsed.profile ?? null,
-      analyses: Array.isArray(parsed.analyses) ? parsed.analyses : [],
-      chat: Array.isArray(parsed.chat) ? parsed.chat : [],
-    };
+    const parsed = obj(JSON.parse(raw));
+    if (!parsed) return EMPTY;
+    // Same field-by-field check as backup imports: one damaged report (an old
+    // format, a hand edit, a half-written save) is skipped instead of crashing
+    // every screen that reads the history.
+    const { skipped, ...clean } = cleanData(parsed);
+    if (skipped) console.warn(`[storage] skipped ${skipped} unreadable report(s)`);
+    return { version: 1, ...clean };
   } catch {
     return EMPTY;
   }
@@ -220,6 +220,22 @@ export function parseBackup(text: string): ParsedBackup {
     return { ok: false, error: "This backup was made by a newer version of CompX. Refresh the page and try again." };
   }
 
+  const { profile, analyses, chat, skipped } = cleanData(data);
+
+  if (!analyses.length && !profile && !chat.length) {
+    return { ok: false, error: "That backup is empty — there's nothing in it to restore." };
+  }
+
+  return {
+    ok: true,
+    data: { version: 1, profile, analyses, chat },
+    exportedAt: isoDate(file.exportedAt),
+    skipped,
+  };
+}
+
+/** Validates stored or imported data, dropping anything malformed. */
+function cleanData(data: Record<string, unknown>): Omit<StoreShape, "version"> & { skipped: number } {
   const rawAnalyses = Array.isArray(data.analyses) ? data.analyses : [];
   const analyses = rawAnalyses.map(cleanAnalysis).filter((a): a is Analysis => a !== null);
 
@@ -240,16 +256,7 @@ export function parseBackup(text: string): ParsedBackup {
     .filter((m) => m.content)
     .slice(-40);
 
-  if (!analyses.length && !profile && !chat.length) {
-    return { ok: false, error: "That backup is empty — there's nothing in it to restore." };
-  }
-
-  return {
-    ok: true,
-    data: { version: 1, profile, analyses, chat },
-    exportedAt: isoDate(file.exportedAt),
-    skipped: rawAnalyses.length - analyses.length,
-  };
+  return { profile, analyses, chat, skipped: rawAnalyses.length - analyses.length };
 }
 
 const obj = (v: unknown) =>
