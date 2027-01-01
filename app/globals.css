@@ -113,6 +113,20 @@
 }
 
 /* Countdown bar on the undo toast. */
+@keyframes flash-out {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  60% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.15);
+  }
+}
+
 @keyframes countdown {
   from {
     transform: scaleX(1);

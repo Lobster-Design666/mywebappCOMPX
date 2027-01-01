@@ -44,6 +44,10 @@ export function SwingPlayer({
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(analysis.clipStartSec ?? 0);
   const [playing, setPlaying] = useState(false);
+  // Once it has played, pausing only flashes an icon instead of covering the swing.
+  const [hasPlayed, setHasPlayed] = useState(false);
+  const [pauseFlash, setPauseFlash] = useState(0);
+  const priming = useRef(false);
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(0.5);
   const [loop, setLoop] = useState(true);
 
@@ -197,11 +201,28 @@ export function SwingPlayer({
             video.currentTime = start;
             video.playbackRate = speed;
             // iPhone Safari won't paint a frame until the clip has played once.
-            if (video.readyState < 2) void video.play().then(() => video.pause()).catch(() => {});
+            if (video.readyState < 2) {
+              priming.current = true; // not the player's own play/pause: don't show it
+              void video
+                .play()
+                .then(() => video.pause())
+                .catch(() => {})
+                .finally(() => {
+                  priming.current = false;
+                });
+            }
           }}
           onSeeked={(e) => setTime(e.currentTarget.currentTime)}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPlay={() => {
+            if (priming.current) return;
+            setPlaying(true);
+            setHasPlayed(true);
+          }}
+          onPause={() => {
+            if (priming.current) return;
+            setPlaying(false);
+            if (hasPlayed) setPauseFlash((n) => n + 1);
+          }}
           onClick={togglePlay}
           className="max-h-[60vh] w-full cursor-pointer object-contain"
         />
@@ -210,12 +231,31 @@ export function SwingPlayer({
             {current.label}
           </span>
         )}
-        {!playing && (
+        {!playing && !hasPlayed && (
           <span className="pointer-events-none absolute inset-0 grid place-items-center">
             <span className="grid h-14 w-14 place-items-center rounded-full bg-ink/70 text-lime backdrop-blur">
               <IconPlay className="h-6 w-6" />
             </span>
           </span>
+        )}
+        {!playing && hasPlayed && (
+          <>
+            {pauseFlash > 0 && (
+              <span
+                key={pauseFlash}
+                className="pointer-events-none absolute inset-0 grid place-items-center [animation:flash-out_0.8s_ease-out_forwards]"
+                aria-hidden="true"
+              >
+                <span className="grid h-14 w-14 place-items-center rounded-full bg-ink/70 text-lime backdrop-blur">
+                  <PauseGlyph />
+                </span>
+              </span>
+            )}
+            <span className="pointer-events-none absolute top-3 right-3 flex items-center gap-1.5 rounded-md bg-ink/85 px-2.5 py-1 text-[11px] font-bold tracking-[0.08em] text-muted uppercase backdrop-blur">
+              <PauseGlyph small />
+              Paused
+            </span>
+          </>
         )}
       </div>
 
@@ -354,5 +394,14 @@ export function SwingPlayer({
         </div>
       )}
     </div>
+  );
+}
+
+function PauseGlyph({ small = false }: { small?: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" className={small ? "h-3 w-3" : "h-6 w-6"} fill="currentColor" aria-hidden="true">
+      <rect x="6" y="5" width="4" height="14" rx="1" />
+      <rect x="14" y="5" width="4" height="14" rx="1" />
+    </svg>
   );
 }
